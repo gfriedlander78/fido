@@ -1,4 +1,27 @@
-.env
+# Python
 __pycache__/
-*.pyc
+*.py[cod]
+*.egg-info/
+dist/
+build/
+*.egg
+
+# Virtual environments
 dogbot/
+venv/
+.venv/
+env/
+
+# Environment variables (secrets)
+.env
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
+
+# Audio assets (too large for git)
+*.mp3
