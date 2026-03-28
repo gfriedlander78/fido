@@ -386,15 +386,35 @@ def is_launch_command(text):
     return stripped in BEATS
 
 
-def run_beat(beat_number):
+def is_authorized(user_id):
+    """Check if a Slack user is authorized to trigger launch beats."""
+    import config
+    if not config.LAUNCH_EVENT_USERS:
+        # If no users configured, allow anyone (for dev/testing)
+        return True
+    return user_id in config.LAUNCH_EVENT_USERS
+
+
+def run_beat(beat_number, user_id=None):
     """
     Execute a specific beat of the launch script.
 
     Runs in a background thread so Slack isn't blocked
     (TTS and moves take real time).
 
-    Returns a Slack response dict (only visible to Greg, ephemeral).
+    Args:
+        beat_number: which beat to run (1-9)
+        user_id: Slack user ID of the person triggering it
+
+    Returns a Slack response dict (only visible to the triggering user, ephemeral).
     """
+    # Check authorization
+    if user_id and not is_authorized(user_id):
+        return {
+            "success": False,
+            "message": "Nice try. This one's above your pay grade.",
+        }
+
     beat_key = str(beat_number).strip()
 
     if beat_key not in BEATS:
@@ -415,7 +435,7 @@ def run_beat(beat_number):
     # Run in background so Slack responds immediately
     threading.Thread(target=_run, daemon=True).start()
 
-    # Return a quiet confirmation to Greg's phone only
+    # Return a quiet confirmation to the triggering user only
     return {
         "success": True,
         "message": f"Beat {beat_key} running.",

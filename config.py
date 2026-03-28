@@ -38,3 +38,11 @@ MAX_CELEBRATIONS_PER_HOUR = 3
 CHANNEL_ANNOUNCEMENTS = "#announcements"
 CHANNEL_KUDOS = "#kudos"
 CHANNEL_GENERAL = "#general"
+
+# Launch event: authorized Slack user IDs who can trigger beats 1-9
+# Find these in Slack: click someone's profile > "..." > "Copy member ID"
+# Greg + Richard + Margo + Jeff
+LAUNCH_EVENT_USERS = [
+    x.strip() for x in
+    os.getenv("LAUNCH_EVENT_USERS", "").split(",") if x.strip()
+]

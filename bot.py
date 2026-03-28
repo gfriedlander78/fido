@@ -114,7 +114,7 @@ def handle_dog_command(ack, respond, command, client):
         result = showtime_module.start_performance()
         respond(result["message"])
     elif launch_event_module.is_launch_command(text):
-        result = launch_event_module.run_beat(text)
+        result = launch_event_module.run_beat(text, user_id=user_id)
         respond(result["message"])
     elif text == "hype":
         _handle_hype(respond)
