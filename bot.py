@@ -15,6 +15,7 @@ import config
 import personality
 import weather
 import traffic
+import calendar_module
 
 # ─── Initialize Slack App ───────────────────────────────────────────────────
 
@@ -59,6 +60,11 @@ def handle_dog_command(ack, respond, command, client):
         /dog forecast       - today's forecast
         /dog traffic        - Raleigh traffic summary
         /dog leavetime      - best time to leave
+        /dog sing           - play the AAE company song
+        /dog ooo            - who's out of office today
+        /dog ooo week       - who's out this week
+        /dog holidays       - upcoming company holidays
+        /dog today          - morning summary (OOO + events)
         /dog kudos @person reason  - give someone kudos
         /dog hype           - get a pep talk
         /dog help           - show available commands
@@ -88,6 +94,16 @@ def handle_dog_command(ack, respond, command, client):
         _handle_traffic(respond, client, user_id)
     elif text == "leavetime":
         _handle_leavetime(respond)
+    elif text == "ooo" or text == "out":
+        _handle_ooo(respond)
+    elif text == "ooo week" or text == "out week":
+        _handle_ooo_week(respond)
+    elif text == "holidays":
+        _handle_holidays(respond)
+    elif text == "today":
+        _handle_today(respond)
+    elif text == "sing" or text == "song":
+        _handle_sing(respond, client, user_id)
     elif text == "hype":
         _handle_hype(respond)
     elif text.startswith("kudos"):
@@ -107,6 +123,11 @@ def _handle_help(say):
         "• `/dog forecast` - Today's forecast + wellness walk advisory\n"
         "• `/dog traffic` - Raleigh commute check\n"
         "• `/dog leavetime` - Best time to head out\n"
+        "• `/dog ooo` - Who's out of office today\n"
+        "• `/dog ooo week` - Who's out this week\n"
+        "• `/dog holidays` - Upcoming company holidays\n"
+        "• `/dog today` - Morning summary (OOO + events)\n"
+        "• `/dog sing` - Play the AAE company song\n"
         "• `/dog kudos @name reason` - Shoutout someone\n"
         "• `/dog hype` - Quick pep talk\n"
         "• `/dog ask [anything]` - Ask me a question\n"
@@ -141,6 +162,34 @@ def _handle_traffic(say, client, user_id):
 def _handle_leavetime(say):
     result = traffic.get_leave_recommendation()
     say(result)
+
+
+def _handle_ooo(say):
+    result = calendar_module.get_whos_out_today()
+    say(result)
+
+
+def _handle_ooo_week(say):
+    result = calendar_module.get_whos_out_this_week()
+    say(result)
+
+
+def _handle_holidays(say):
+    result = calendar_module.get_upcoming_holidays()
+    say(result)
+
+
+def _handle_today(say):
+    result = calendar_module.get_today_summary()
+    say(result)
+
+
+def _handle_sing(respond, client, user_id):
+    # Share the existing Slack-hosted file link so it plays inline
+    respond(
+        "🎶 You asked for it. This is our anthem. Turn it up.\n\n"
+        "https://aae.slack.com/files/U045PBM37/F0ANRB20073/aae-intelligence.mp3"
+    )
 
 
 def _handle_kudos(text, say, sender_name):
