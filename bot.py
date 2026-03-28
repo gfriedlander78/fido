@@ -20,6 +20,9 @@ import guru_module
 import tricks_module
 import showtime_module
 import launch_event_module
+import sys, os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "home-companion"))
+import hamilton_module
 
 # ─── Initialize Slack App ───────────────────────────────────────────────────
 
@@ -112,6 +115,9 @@ def handle_dog_command(ack, respond, command, client):
         _handle_sing(respond, client, user_id)
     elif showtime_module.is_showtime_trigger(text):
         result = showtime_module.start_performance()
+        respond(result["message"])
+    elif hamilton_module.is_hamilton_trigger(text):
+        result = hamilton_module.start_hamilton()
         respond(result["message"])
     elif launch_event_module.is_launch_command(text):
         result = launch_event_module.run_beat(text, user_id=user_id)
@@ -355,6 +361,11 @@ def smart_route(text, text_lower, user_name, client=None, user_id=None):
     # ── Showtime (secret, not in help) ──────────────────────────────────
     if showtime_module.is_showtime_trigger(text_lower):
         result = showtime_module.start_performance()
+        return result["message"]
+
+    # ── Hamilton (secret, for Hannah) ────────────────────────────────────
+    if hamilton_module.is_hamilton_trigger(text_lower):
+        result = hamilton_module.start_hamilton()
         return result["message"]
 
     # ── Weather ──────────────────────────────────────────────────────────
