@@ -16,6 +16,7 @@ import personality
 import weather
 import traffic
 import calendar_module
+import guru_module
 
 # ─── Initialize Slack App ───────────────────────────────────────────────────
 
@@ -130,8 +131,8 @@ def _handle_help(say):
         "• `/dog sing` - Play the AAE company song\n"
         "• `/dog kudos @name reason` - Shoutout someone\n"
         "• `/dog hype` - Quick pep talk\n"
-        "• `/dog ask [anything]` - Ask me a question\n"
-        "\nOr just type `/dog [your question]` and I'll do my best."
+        "• `/dog ask [anything]` - Ask me anything (searches company knowledge base)\n"
+        "\nOr just type `/dog [your question]` and I'll search Guru and do my best."
     )
 
 
@@ -226,10 +227,15 @@ def _handle_hype(say):
 
 def _handle_ask(question, say, user_name):
     if not question:
-        say("Ask me something! Example: `/dog ask what are the office hours?`")
+        say("Ask me something! Example: `/dog ask what's our PTO policy?`")
         return
 
-    response = personality.get_response(question, user_name=user_name)
+    # Check if this looks like a company knowledge question (route through Guru)
+    if guru_module.is_knowledge_question(question.lower()):
+        response = guru_module.get_answer(question, user_name=user_name)
+    else:
+        # General question: try Guru first anyway, fall back to personality
+        response = guru_module.get_answer(question, user_name=user_name)
     say(response)
 
 
@@ -272,12 +278,17 @@ def handle_message_events(event, say, client):
 
 @app.event("app_mention")
 def handle_app_mention(event, say, client):
-    """When someone @mentions the bot directly, respond conversationally."""
+    """
+    When someone @mentions the bot directly, use smart routing to figure out
+    what they're asking about and call the right module. This is the same
+    routing that will power the robot's voice interaction.
+    """
     text = event.get("text", "")
     user_id = event.get("user", "")
 
     # Strip the bot mention from the text
     clean_text = re.sub(r"<@\w+>", "", text).strip()
+    clean_lower = clean_text.lower()
 
     try:
         user_info = client.users_info(user=user_id)
@@ -286,11 +297,118 @@ def handle_app_mention(event, say, client):
         user_name = "friend"
 
     if not clean_text:
-        say(f"Hey {user_name}! Need something? Try `/dog help` to see what I can do.")
+        say(f"Hey {user_name}! Need something? Ask me anything or try `/dog help` to see all commands.")
         return
 
-    response = personality.get_response(clean_text, user_name=user_name)
+    # Smart routing: check for keywords and route to the right module
+    response = smart_route(clean_text, clean_lower, user_name, client, user_id)
     say(response)
+
+
+def smart_route(text, text_lower, user_name, client=None, user_id=None):
+    """
+    Analyze natural language and route to the correct module.
+    This function is used by @mentions in Slack AND will be used by
+    the robot's voice pipeline when it arrives.
+
+    Returns a string response.
+    """
+    # ── Weather ──────────────────────────────────────────────────────────
+    weather_keywords = ["weather", "temperature", "temp outside", "how hot",
+                        "how cold", "raining", "rain", "is it going to rain",
+                        "storm", "snow", "forecast", "outside"]
+    if any(kw in text_lower for kw in weather_keywords):
+        if "forecast" in text_lower or "today" in text_lower and "out" not in text_lower:
+            return weather.get_daily_forecast()
+        return weather.get_current_weather()
+
+    # ── Traffic ──────────────────────────────────────────────────────────
+    traffic_keywords = ["traffic", "commute", "drive home", "how's the drive",
+                        "road", "i-40", "i-440", "i-540", "beltline",
+                        "leave time", "when should i leave", "head out",
+                        "heading home", "going home"]
+    if any(kw in text_lower for kw in traffic_keywords):
+        if any(kw in text_lower for kw in ["when", "leave", "head out", "best time"]):
+            return traffic.get_leave_recommendation()
+        return traffic.get_traffic_summary()
+
+    # ── Who's out / OOO ─────────────────────────────────────────────────
+    ooo_keywords = ["who's out", "whos out", "who is out", "out of office",
+                    "ooo", "who's off", "whos off", "who is off",
+                    "anyone out", "anybody out", "who's working",
+                    "who is in the office", "who's in today"]
+    if any(kw in text_lower for kw in ooo_keywords):
+        if "week" in text_lower:
+            return calendar_module.get_whos_out_this_week()
+        return calendar_module.get_whos_out_today()
+
+    # ── Holidays ─────────────────────────────────────────────────────────
+    holiday_keywords = ["holiday", "next holiday", "holidays", "day off",
+                        "office closed", "closure", "blackout",
+                        "christmas", "thanksgiving", "memorial day",
+                        "labor day", "when is the next"]
+    if any(kw in text_lower for kw in holiday_keywords):
+        if "next" in text_lower:
+            return calendar_module.get_next_holiday()
+        return calendar_module.get_upcoming_holidays()
+
+    # ── Today summary ────────────────────────────────────────────────────
+    today_keywords = ["what's today", "whats today", "today's summary",
+                      "morning summary", "what's going on today",
+                      "what's happening today", "daily summary",
+                      "good morning"]
+    if any(kw in text_lower for kw in today_keywords):
+        return calendar_module.get_today_summary()
+
+    # ── Song ─────────────────────────────────────────────────────────────
+    song_keywords = ["sing", "song", "anthem", "play the song",
+                     "company song", "play music"]
+    if any(kw in text_lower for kw in song_keywords):
+        return ("🎶 You asked for it. This is our anthem. Turn it up.\n\n"
+                "https://aae.slack.com/files/U045PBM37/F0ANRB20073/aae-intelligence.mp3")
+
+    # ── Kudos ────────────────────────────────────────────────────────────
+    kudos_keywords = ["kudos", "shoutout", "shout out", "props to",
+                      "give kudos", "recognize"]
+    if any(kw in text_lower for kw in kudos_keywords):
+        mention_match = re.search(r"<@(U\w+)>", text)
+        if mention_match:
+            mentioned_user = mention_match.group(0)
+            reason = text[mention_match.end():].strip()
+            reason = re.sub(r"^for\s+", "", reason, flags=re.IGNORECASE).strip()
+            if not reason:
+                reason = "being great"
+            return personality.generate_kudos_message(mentioned_user, reason)
+        return personality.get_response(text, user_name=user_name)
+
+    # ── Hype / motivation ────────────────────────────────────────────────
+    hype_keywords = ["hype", "pep talk", "motivate me", "pump me up",
+                     "i need motivation", "fire me up", "inspire me"]
+    if any(kw in text_lower for kw in hype_keywords):
+        return personality.generate_pep_talk()
+
+    # ── Help ─────────────────────────────────────────────────────────────
+    help_keywords = ["help", "what can you do", "what do you do",
+                     "what are your commands", "how do i use you"]
+    if any(kw in text_lower for kw in help_keywords):
+        return ("I can help with a lot! Here's what I know:\n"
+                "• Weather and forecasts for Raleigh\n"
+                "• Raleigh traffic and best time to leave\n"
+                "• Who's out of office (today or this week)\n"
+                "• Upcoming company holidays\n"
+                "• Daily morning summary\n"
+                "• Kudos and shoutouts\n"
+                "• Pep talks and hype\n"
+                "• The AAE company song\n"
+                "• Company policies and knowledge base (PTO, expenses, benefits, etc.)\n"
+                "\nJust ask naturally or use `/dog` commands.")
+
+    # ── Knowledge base (Guru) ────────────────────────────────────────────
+    if guru_module.is_knowledge_question(text_lower):
+        return guru_module.get_answer(text, user_name=user_name)
+
+    # ── Default: try Guru first, fall back to GPT personality ──────────
+    return guru_module.get_answer(text, user_name=user_name)
 
 
 # ─── Startup ────────────────────────────────────────────────────────────────

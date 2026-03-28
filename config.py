@@ -16,6 +16,10 @@ SLACK_SIGNING_SECRET = os.getenv("SLACK_SIGNING_SECRET")
 # OpenAI
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 
+# Guru Knowledge Base
+GURU_USER_EMAIL = os.getenv("GURU_USER_EMAIL")
+GURU_API_TOKEN = os.getenv("GURU_API_TOKEN")
+
 # Dog personality
 DOG_NAME = os.getenv("DOG_NAME", "Office Dog")
 
