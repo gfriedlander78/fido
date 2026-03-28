@@ -18,6 +18,8 @@ import traffic
 import calendar_module
 import guru_module
 import tricks_module
+import showtime_module
+import launch_event_module
 
 # ─── Initialize Slack App ───────────────────────────────────────────────────
 
@@ -108,6 +110,12 @@ def handle_dog_command(ack, respond, command, client):
         _handle_today(respond)
     elif text == "sing" or text == "song":
         _handle_sing(respond, client, user_id)
+    elif showtime_module.is_showtime_trigger(text):
+        result = showtime_module.start_performance()
+        respond(result["message"])
+    elif launch_event_module.is_launch_command(text):
+        result = launch_event_module.run_beat(text)
+        respond(result["message"])
     elif text == "hype":
         _handle_hype(respond)
     elif text == "tricks":
@@ -344,6 +352,11 @@ def smart_route(text, text_lower, user_name, client=None, user_id=None):
 
     Returns a string response.
     """
+    # ── Showtime (secret, not in help) ──────────────────────────────────
+    if showtime_module.is_showtime_trigger(text_lower):
+        result = showtime_module.start_performance()
+        return result["message"]
+
     # ── Weather ──────────────────────────────────────────────────────────
     weather_keywords = ["weather", "temperature", "temp outside", "how hot",
                         "how cold", "raining", "rain", "is it going to rain",
