@@ -245,19 +245,22 @@ def _handle_ask(question, say, user_name):
 def handle_message_events(event, say, client):
     """
     Listen for messages in channels the bot is in.
-    Auto-triggers for kudos keywords, etc.
+    Auto-triggers for kudos/shoutout keywords.
     """
-    text = event.get("text", "").lower()
+    text = event.get("text", "") or ""
+    text_lower = text.lower()
     channel = event.get("channel", "")
     user_id = event.get("user", "")
+    bot_id = event.get("bot_id")
+    is_bot = bot_id or event.get("subtype") == "bot_message"
 
     # Ignore bot messages to prevent loops
-    if event.get("bot_id") or event.get("subtype") == "bot_message":
+    if is_bot:
         return
 
-    # Auto-detect kudos/shoutout keywords in monitored channels
+    # ── Auto-detect kudos/shoutout keywords ─────────────────────────────
     kudos_keywords = ["kudos", "shoutout", "props to", "big win", "great job", "killed it"]
-    if any(kw in text for kw in kudos_keywords):
+    if any(kw in text_lower for kw in kudos_keywords):
         if _can_celebrate():
             try:
                 user_info = client.users_info(user=user_id)
