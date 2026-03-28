@@ -17,6 +17,7 @@ import weather
 import traffic
 import calendar_module
 import guru_module
+import tricks_module
 
 # ─── Initialize Slack App ───────────────────────────────────────────────────
 
@@ -68,6 +69,8 @@ def handle_dog_command(ack, respond, command, client):
         /dog today          - morning summary (OOO + events)
         /dog kudos @person reason  - give someone kudos
         /dog hype           - get a pep talk
+        /dog trick [name]   - do a trick (flip, dance, wave, etc.)
+        /dog tricks         - list all available tricks
         /dog help           - show available commands
         /dog ask [question] - ask the dog anything
     """
@@ -107,6 +110,10 @@ def handle_dog_command(ack, respond, command, client):
         _handle_sing(respond, client, user_id)
     elif text == "hype":
         _handle_hype(respond)
+    elif text == "tricks":
+        _handle_tricks_list(respond)
+    elif text.startswith("trick"):
+        _handle_trick(text, respond)
     elif text.startswith("kudos"):
         _handle_kudos(text, respond, user_name)
     elif text.startswith("ask"):
@@ -131,6 +138,8 @@ def _handle_help(say):
         "• `/dog sing` - Play the AAE company song\n"
         "• `/dog kudos @name reason` - Shoutout someone\n"
         "• `/dog hype` - Quick pep talk\n"
+        "• `/dog trick [name]` - Make me do a trick (flip, dance, wave, etc.)\n"
+        "• `/dog tricks` - See all my tricks\n"
         "• `/dog ask [anything]` - Ask me anything (searches company knowledge base)\n"
         "\nOr just type `/dog [your question]` and I'll search Guru and do my best."
     )
@@ -223,6 +232,25 @@ def _handle_hype(say):
         say(f"🔥 {pep}")
     else:
         say("I'm in quiet mode right now, but here's a silent fist bump. You're doing great. 👊")
+
+
+def _handle_trick(text, say):
+    # Parse: "trick flip", "trick dance 2", "trick" (random)
+    trick_name = text.replace("trick", "", 1).strip()
+
+    if not trick_name:
+        # No specific trick requested, pick a random one
+        result = tricks_module.random_trick()
+    elif trick_name == "show off":
+        result = tricks_module.show_off()
+    else:
+        result = tricks_module.do_trick(trick_name)
+
+    say(result["message"])
+
+
+def _handle_tricks_list(say):
+    say(tricks_module.list_tricks())
 
 
 def _handle_ask(question, say, user_name):
@@ -363,6 +391,17 @@ def smart_route(text, text_lower, user_name, client=None, user_id=None):
     if any(kw in text_lower for kw in today_keywords):
         return calendar_module.get_today_summary()
 
+    # ── Tricks (voice: "do a flip", "dance for me", "show me a trick") ──
+    if tricks_module.is_trick_request(text_lower):
+        trick_key = tricks_module.parse_trick_from_voice(text_lower)
+        if trick_key == "SHOW_OFF":
+            result = tricks_module.show_off()
+        elif trick_key == "RANDOM" or trick_key is None:
+            result = tricks_module.random_trick()
+        else:
+            result = tricks_module.do_trick(trick_key)
+        return result["message"]
+
     # ── Song ─────────────────────────────────────────────────────────────
     song_keywords = ["sing", "song", "anthem", "play the song",
                      "company song", "play music"]
@@ -402,6 +441,7 @@ def smart_route(text, text_lower, user_name, client=None, user_id=None):
                 "• Daily morning summary\n"
                 "• Kudos and shoutouts\n"
                 "• Pep talks and hype\n"
+                "• Tricks and moves (flips, dances, handstands, and more)\n"
                 "• The AAE company song\n"
                 "• Company policies and knowledge base (PTO, expenses, benefits, etc.)\n"
                 "\nJust ask naturally or use `/dog` commands.")
