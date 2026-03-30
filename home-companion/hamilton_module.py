@@ -23,7 +23,9 @@ import subprocess
 
 # ── Config ─────────────────────────────────────────────────────────────────
 ROBOT_CONNECTED = os.getenv("ROBOT_CONNECTED", "false").lower() == "true"
-SONG_PATH = os.path.join(os.path.dirname(__file__), "hamilton.mp3")
+SONG_PATH_MP3 = os.path.join(os.path.dirname(__file__), "hamilton.mp3")
+SONG_PATH_M4A = os.path.join(os.path.dirname(__file__), "hamilton.m4a")
+SONG_PATH = SONG_PATH_M4A if os.path.exists(SONG_PATH_M4A) else SONG_PATH_MP3
 PERFORMANCE_DURATION = 90  # seconds
 
 # ── SDK access ─────────────────────────────────────────────────────────────
