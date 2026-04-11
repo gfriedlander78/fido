@@ -15,6 +15,7 @@
 | Wake Word Detection | Listen for "Fido" or "Hey Fido" before processing commands | Done | High | :white_check_mark: Done |
 | Sport Command Execution | Wire voice commands to physical tricks (sit, dance, flip, etc.) via WebRTC data channel | Small | High | :construction: In Progress |
 | GPT-4 Conversational Fallback | When no built-in command matches, GPT-4 responds in Fido's personality | Done | High | :white_check_mark: Done |
+| Local MP3 Playback | Store MP3s on the Jetson and play through the Go2 speaker on voice command. No internet required. Foundation for all choreographed dance routines (YMCA, Hamilton, etc.). | Small | High | :black_circle: Not Started |
 
 ---
 
@@ -26,6 +27,7 @@
 | LLM Tool-Calling for Tricks | Let GPT-4 decide which trick to perform based on conversation context instead of keyword matching (e.g. "show off" triggers random dance) | Medium | High | :black_circle: Not Started | [MCP](#references) |
 | MCP Server Integration | Use Model Context Protocol so Claude or GPT can control Fido through natural language with full context awareness | Medium | Medium | :purple_circle: Research | [MCP](#references) |
 | Conversation Memory | Remember who Fido is talking to and previous interactions across sessions | Medium | Medium | :black_circle: Not Started | |
+| Multi-Language Voice | "Fido, speak Spanish" switches all speech output to the requested language. Stays in that language until told to switch back. Supports Spanish, French, German, Japanese, etc. via TTS language parameter + system prompt swap. | Small | High | :black_circle: Not Started | |
 
 ---
 
@@ -58,6 +60,9 @@
 | ADHD Reminders | Fido walks to you and delivers time-based or location-based reminders (take meds, start homework, leave for school) | Medium | High | :black_circle: Not Started | |
 | Morning/Evening Routines | Choreographed sequences: wake-up announcements, bedtime countdown, chore reminders for the girls | Medium | High | :black_circle: Not Started | |
 | Hamilton Surprise for Hannah | Secret "hamilton" command triggers choreographed dance to the Hamilton opening number | Small | High | :construction: In Progress | |
+| YMCA Dance Routine | "Fido, play YMCA" triggers Village People's YMCA from local MP3 with choreographed sport commands timed to the music (dance moves, waves, jumps synced to the beat). Full crowd-pleaser routine. | Medium | High | :black_circle: Not Started | |
+| Yakko's World for Ari | "Fido, Yakko's World!" plays the Animaniacs song from local MP3 with a choreographed dance routine. Ends with a random fun country/flag fact for Ari. | Medium | High | :black_circle: Not Started | |
+| Geography Buddy Mode | "Fido, tell me about Brazil" shares a kid-friendly country fact + flag description. "Fido, quiz me" runs a flags/countries trivia game with trick reactions (backflip for correct, lie-down for wrong + encouragement). Built for Ari's love of flags and countries. | Medium | Medium | :black_circle: Not Started | |
 | Smart Home Integration | Connect Fido to smart home devices (lights, thermostat, locks) so he can report status or trigger actions | Large | Low | :black_circle: Not Started | |
 
 ---
