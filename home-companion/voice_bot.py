@@ -37,6 +37,7 @@ Environment Variables:
 """
 
 import asyncio
+import json
 import logging
 import signal
 import sys
@@ -171,7 +172,10 @@ class FidoVoiceBot:
 
     async def detect_wake_word(self, transcribed_text: str) -> str:
         """
-        Check if transcribed text contains the wake word.
+        Check if transcribed text starts with a wake word.
+
+        Primary wake word is "hey" - short, natural, Whisper always gets it.
+        "hey fido" and "fido" also work as legacy options.
 
         Args:
             transcribed_text: Text from Whisper API
@@ -180,16 +184,23 @@ class FidoVoiceBot:
             Cleaned command text without wake word, or None if wake word not found
         """
         text_lower = transcribed_text.lower().strip()
+        # Strip leading punctuation Whisper sometimes adds
+        text_lower = text_lower.lstrip(",.!?\"' ")
 
-        for wake_word in WAKE_WORDS:
-            if wake_word.lower() in text_lower:
-                # Extract command after wake word
-                command = text_lower.replace(wake_word.lower(), "").strip()
-                logger.info(f"✓ Wake word detected: '{wake_word}'")
-                logger.info(f"  Command: '{command}'")
-                return command
+        # Sort wake words longest-first so "hey fido" matches before "hey"
+        sorted_wake_words = sorted(WAKE_WORDS, key=len, reverse=True)
 
-        logger.info(f"⚠ No wake word detected in: '{text_lower}'")
+        for wake_word in sorted_wake_words:
+            ww = wake_word.lower()
+            if text_lower.startswith(ww):
+                command = text_lower[len(ww):].strip()
+                command = command.lstrip(",.!? ")
+                if command:  # Only trigger if there's an actual command after the wake word
+                    logger.info(f"Wake word detected: '{wake_word}'")
+                    logger.info(f"  Command: '{command}'")
+                    return command
+
+        logger.info(f"No wake word detected in: '{text_lower}'")
         return None
 
     async def execute_sport_command(self, sport_id: int):
@@ -214,6 +225,69 @@ class FidoVoiceBot:
 
         except Exception as e:
             logger.error(f"Failed to execute sport command {sport_id}: {e}")
+
+    async def execute_movement(self, vx: float, vy: float, vyaw: float, duration: float):
+        """
+        Send Move commands repeatedly to sustain movement, then stop.
+
+        The Go2's Move API works like a joystick: you must keep sending
+        the velocity command at ~200ms intervals or the robot stops.
+        A single command does essentially nothing.
+
+        Args:
+            vx: Forward/backward velocity (m/s). Positive = forward.
+            vy: Left/right velocity (m/s). Positive = left.
+            vyaw: Rotational velocity (rad/s). Positive = counter-clockwise.
+            duration: How long to move before stopping (seconds).
+        """
+        try:
+            pub_sub = self.go2_connection.datachannel.pub_sub
+
+            # Make sure the robot is standing first
+            logger.info("Ensuring robot is standing before movement...")
+            await pub_sub.publish_request_new(
+                RTC_TOPIC["SPORT_MOD"],
+                {"api_id": SPORT_CMD["StandUp"]}
+            )
+            await asyncio.sleep(1.0)
+
+            # Send Move command repeatedly like a joystick (~5 times/sec)
+            interval = 0.2  # 200ms between commands
+            elapsed = 0.0
+            move_payload = {
+                "api_id": SPORT_CMD["Move"],
+                "parameter": json.dumps({"x": vx, "y": vy, "z": vyaw})
+            }
+
+            logger.info(f"Moving: vx={vx}, vy={vy}, vyaw={vyaw} for {duration}s (repeating every {interval}s)")
+
+            while elapsed < duration:
+                await pub_sub.publish_request_new(
+                    RTC_TOPIC["SPORT_MOD"],
+                    move_payload
+                )
+                await asyncio.sleep(interval)
+                elapsed += interval
+
+            # Stop
+            logger.info("Stopping movement")
+            await pub_sub.publish_request_new(
+                RTC_TOPIC["SPORT_MOD"],
+                {"api_id": SPORT_CMD["StopMove"]}
+            )
+            logger.info("✓ Movement complete")
+
+        except Exception as e:
+            logger.error(f"Movement failed: {e}")
+            # Try to stop anyway
+            try:
+                pub_sub = self.go2_connection.datachannel.pub_sub
+                await pub_sub.publish_request_new(
+                    RTC_TOPIC["SPORT_MOD"],
+                    {"api_id": SPORT_CMD["StopMove"]}
+                )
+            except Exception:
+                pass
 
     async def handle_command(self, command_text: str) -> bool:
         """
@@ -253,9 +327,17 @@ class FidoVoiceBot:
             if success:
                 logger.info("✓ Response played successfully")
 
-                # Execute the physical trick on the robot
+                # Execute the physical action on the robot
                 # sport_id == -1 means a performance is running (handles its own tricks)
-                if sport_id and sport_id > 0:
+                # sport_id == -2 means a movement command (walk, turn, etc.)
+                if sport_id and sport_id == -2:
+                    router = get_router()
+                    move_params = getattr(router, '_pending_movement', None)
+                    if move_params:
+                        await asyncio.sleep(0.3)
+                        await self.execute_movement(*move_params)
+                        router._pending_movement = None
+                elif sport_id and sport_id > 0:
                     await asyncio.sleep(0.5)  # Brief pause after speaking
                     await self.execute_sport_command(sport_id)
 

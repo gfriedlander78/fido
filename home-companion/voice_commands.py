@@ -137,6 +137,59 @@ SPORT_COMMANDS = {
     "cross step": 1302,
 }
 
+# Movement commands: spoken phrase -> (vx, vy, vyaw, duration_seconds)
+# Uses SPORT_CMD "Move" (1008) with velocity parameters, then StopMove (1003)
+# vx = forward/backward (m/s), vy = left/right (m/s), vyaw = rotation (rad/s)
+MOVEMENT_COMMANDS = {
+    # ── Forward / Backward ──
+    "walk forward": (0.3, 0.0, 0.0, 2.0),
+    "go forward": (0.3, 0.0, 0.0, 2.0),
+    "come here": (0.3, 0.0, 0.0, 2.5),
+    "come": (0.3, 0.0, 0.0, 2.5),
+    "forward": (0.3, 0.0, 0.0, 2.0),
+    "walk": (0.3, 0.0, 0.0, 2.0),
+    "walk backward": (-0.3, 0.0, 0.0, 2.0),
+    "go back": (-0.3, 0.0, 0.0, 2.0),
+    "back up": (-0.3, 0.0, 0.0, 2.0),
+    "backward": (-0.3, 0.0, 0.0, 2.0),
+    "reverse": (-0.3, 0.0, 0.0, 2.0),
+
+    # ── Lateral ──
+    "go left": (0.0, 0.3, 0.0, 1.5),
+    "step left": (0.0, 0.3, 0.0, 1.5),
+    "go right": (0.0, -0.3, 0.0, 1.5),
+    "step right": (0.0, -0.3, 0.0, 1.5),
+
+    # ── Turning ──
+    "turn left": (0.0, 0.0, 0.8, 1.5),
+    "turn right": (0.0, 0.0, -0.8, 1.5),
+    "spin": (0.0, 0.0, 1.5, 3.0),
+    "spin around": (0.0, 0.0, 1.5, 3.0),
+}
+
+# Spoken responses for movement commands
+MOVEMENT_RESPONSES = {
+    "walk forward": "Walking forward!",
+    "go forward": "On my way!",
+    "come here": "Coming to you!",
+    "come": "Coming!",
+    "forward": "Moving forward!",
+    "walk": "Let's go for a walk!",
+    "walk backward": "Backing up!",
+    "go back": "Going back!",
+    "back up": "Beep beep beep! Backing up!",
+    "backward": "Walking backward!",
+    "reverse": "Reversing!",
+    "go left": "Stepping left!",
+    "step left": "Stepping left!",
+    "go right": "Stepping right!",
+    "step right": "Stepping right!",
+    "turn left": "Turning left!",
+    "turn right": "Turning right!",
+    "spin": "Wheee! Spinning!",
+    "spin around": "Watch me spin!",
+}
+
 # Greeting responses
 GREETING_RESPONSES = [
     f"Hi! I'm {DOG_NAME}, excited to see you!",
@@ -263,6 +316,25 @@ class CommandRouter:
         time_str = now.strftime("%I:%M %p")
         return f"The time is {time_str}."
 
+    def _handle_movement(self, command_text: str) -> Tuple[Optional[str], Optional[tuple]]:
+        """
+        Handle movement requests.
+
+        Returns tuple of (response_text, movement_params) where movement_params
+        is (vx, vy, vyaw, duration) or None if no movement matched.
+        """
+        command_lower = command_text.lower().strip()
+
+        # Check longest match first
+        sorted_commands = sorted(MOVEMENT_COMMANDS.keys(), key=len, reverse=True)
+        for phrase in sorted_commands:
+            if phrase in command_lower:
+                params = MOVEMENT_COMMANDS[phrase]
+                response = MOVEMENT_RESPONSES.get(phrase, "On the move!")
+                return response, params
+
+        return None, None
+
     def _handle_trick(self, command_text: str) -> Tuple[str, Optional[int]]:
         """
         Handle trick requests.
@@ -373,10 +445,10 @@ class CommandRouter:
         1. Extract the command from the text
         2. Check for choreographed performances (YMCA, Yakko's World)
         3. Check for geography buddy commands
-        4. Check for greeting
-        5. Check for joke request
-        6. Check for time request
-        7. Check for trick/sport command
+        4. Check for trick/sport command (before greetings to avoid false matches)
+        5. Check for greeting
+        6. Check for joke request
+        7. Check for time request
         8. Fall back to GPT-4 for general questions
 
         Args:
@@ -426,7 +498,28 @@ class CommandRouter:
                 response, sport_id = await self.geography_buddy.tell_about(country_name)
                 return response, sport_id
 
-        # ── Check for greetings ──
+        # ── Check for movement commands (walk, turn, etc.) ──
+        # Movement is checked before tricks so "walk forward" isn't missed
+        response, move_params = self._handle_movement(command_text)
+        if move_params is not None:
+            logger.info(f"Detected movement: vx={move_params[0]}, vy={move_params[1]}, vyaw={move_params[2]}, dur={move_params[3]}s")
+            # Return movement params as a special sport_id marker: -2
+            # The voice_bot will check for this and call the movement handler
+            # Store params on the router so voice_bot can retrieve them
+            self._pending_movement = move_params
+            return response, -2
+
+        # ── Check for trick/sport commands ──
+        # Tricks must be checked before greetings because "hello", "hi", "hey"
+        # appear in both greeting keywords and sport commands. We want "sit" to
+        # trigger the sit trick even if the transcription also contains "hey"
+        # from repeated wake words (e.g. "sit. hey sit. hey sit.")
+        response, sport_id = self._handle_trick(command_text)
+        if sport_id is not None:
+            logger.info(f"Detected trick: {sport_id}")
+            return response, sport_id
+
+        # ── Check for greetings (only if no trick matched) ──
         greeting_keywords = ["hello", "hi", "hey", "greetings", "howdy"]
         if any(keyword in command_text for keyword in greeting_keywords):
             logger.info("Detected greeting")
@@ -443,12 +536,6 @@ class CommandRouter:
         if any(keyword in command_text for keyword in time_keywords):
             logger.info("Detected time request")
             return self._handle_time(), None
-
-        # ── Check for trick/sport commands ──
-        response, sport_id = self._handle_trick(command_text)
-        if sport_id is not None:
-            logger.info(f"Detected trick: {sport_id}")
-            return response, sport_id
 
         # ── Fall back to GPT-4 for general questions ──
         logger.info("No built-in command matched, using GPT-4")
