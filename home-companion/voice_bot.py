@@ -56,7 +56,11 @@ from voice_module import (
     text_to_speech,
     play_audio_on_go2,
 )
-from voice_commands import process_voice_command
+from voice_commands import process_voice_command, get_router, init_router
+from unitree_webrtc_connect import RTC_TOPIC, SPORT_CMD
+from media_player import MediaPlayer
+from choreography import ChoreographyEngine
+from geography_buddy import GeographyBuddy
 
 # Load environment variables
 load_dotenv()
@@ -88,6 +92,9 @@ class FidoVoiceBot:
         """Initialize the voice bot."""
         self.running = True
         self.go2_connection = None
+        self.media_player = None
+        self.choreography_engine = None
+        self.geography_buddy = None
         self.setup_signal_handlers()
 
     def setup_signal_handlers(self):
@@ -100,14 +107,62 @@ class FidoVoiceBot:
         signal.signal(signal.SIGINT, signal_handler)
         signal.signal(signal.SIGTERM, signal_handler)
 
+    async def speak(self, text: str):
+        """
+        Speak text through the Go2's speaker via TTS.
+
+        This is passed as a callback to the choreography engine
+        and geography buddy so they can make Fido talk.
+        """
+        try:
+            tts_audio = await text_to_speech(text)
+            if tts_audio and self.go2_connection:
+                await play_audio_on_go2(self.go2_connection, tts_audio)
+        except Exception as e:
+            logger.error(f"Speak failed: {e}")
+
     async def initialize(self):
-        """Initialize the bot and connect to Go2."""
+        """Initialize the bot, connect to Go2, and set up all modules."""
         try:
             logger.info(f"Initializing {DOG_NAME} voice bot...")
             validate_config()
 
             # Connect to Go2 robot
             self.go2_connection = await connect_to_go2()
+            logger.info("✓ Connected to Go2")
+
+            # Initialize media player for local MP3 playback
+            self.media_player = MediaPlayer(self.go2_connection)
+            self.media_player.ensure_media_dir()
+            logger.info(f"✓ Media player ready (songs dir: {self.media_player.media_dir})")
+            available_songs = self.media_player.list_songs()
+            if available_songs:
+                logger.info(f"  Available songs: {', '.join(available_songs)}")
+            else:
+                logger.info("  No songs found yet. Add MP3s to the media directory.")
+
+            # Initialize choreography engine
+            self.choreography_engine = ChoreographyEngine(
+                sport_command_fn=self.execute_sport_command,
+                speak_fn=self.speak,
+                media_player=self.media_player,
+            )
+            logger.info("✓ Choreography engine ready")
+
+            # Initialize geography buddy
+            self.geography_buddy = GeographyBuddy(
+                speak_fn=self.speak,
+                sport_command_fn=self.execute_sport_command,
+            )
+            logger.info(f"✓ Geography buddy ready ({len(self.geography_buddy.get_all_country_names())} countries)")
+
+            # Wire everything into the command router
+            router = init_router(self.go2_connection)
+            router.set_sport_command_handler(self.execute_sport_command)
+            router.set_choreography_engine(self.choreography_engine)
+            router.set_geography_buddy(self.geography_buddy)
+            logger.info("✓ Command router configured")
+
             logger.info("✓ Bot initialized successfully")
 
         except Exception as e:
@@ -136,6 +191,29 @@ class FidoVoiceBot:
 
         logger.info(f"⚠ No wake word detected in: '{text_lower}'")
         return None
+
+    async def execute_sport_command(self, sport_id: int):
+        """
+        Send a sport command to the Go2 via WebRTC data channel.
+
+        This makes the robot physically perform the trick (sit, dance, flip, etc.)
+        by publishing a sport API request through the WebRTC connection.
+
+        Args:
+            sport_id: The sport command API ID (e.g. 1009 for sit)
+        """
+        try:
+            logger.info(f"Executing sport command: {sport_id}")
+            pub_sub = self.go2_connection.datachannel.pub_sub
+
+            response = await pub_sub.publish_request_new(
+                RTC_TOPIC["SPORT_MOD"],
+                {"api_id": sport_id}
+            )
+            logger.info(f"✓ Sport command {sport_id} executed: {response}")
+
+        except Exception as e:
+            logger.error(f"Failed to execute sport command {sport_id}: {e}")
 
     async def handle_command(self, command_text: str) -> bool:
         """
@@ -175,9 +253,11 @@ class FidoVoiceBot:
             if success:
                 logger.info("✓ Response played successfully")
 
-                # TODO: If sport_id is set, execute the sport command here
-                if sport_id:
-                    logger.info(f"Sport command ID: {sport_id} (executing trick not yet implemented)")
+                # Execute the physical trick on the robot
+                # sport_id == -1 means a performance is running (handles its own tricks)
+                if sport_id and sport_id > 0:
+                    await asyncio.sleep(0.5)  # Brief pause after speaking
+                    await self.execute_sport_command(sport_id)
 
                 return True
             else:
@@ -211,15 +291,15 @@ class FidoVoiceBot:
                 logger.info(f"\n--- Listening Cycle {iteration} ---")
 
                 # Record audio from Go2 microphone
-                # This waits until silence is detected (or timeout)
+                # Waits for speech, then records until silence (or 15s timeout)
                 audio_bytes = await record_command(
                     self.go2_connection,
-                    timeout_seconds=30,
+                    timeout_seconds=15,
                     on_recording_started=lambda: logger.info("Recording...")
                 )
 
                 if not audio_bytes:
-                    logger.info("No audio recorded, continuing...")
+                    # No speech detected, just loop again quietly
                     continue
 
                 # Transcribe the audio
