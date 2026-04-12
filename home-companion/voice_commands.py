@@ -467,9 +467,15 @@ class CommandRouter:
         routine_key = self._check_performance_trigger(command_text)
         if routine_key and self.choreography_engine:
             logger.info(f"Detected performance trigger: {routine_key}")
-            # Kick off the performance (runs async, handles its own audio + tricks)
+            # Mark performing BEFORE creating the task so the main
+            # listening loop sees it immediately and yields the
+            # WebRTC connection. The background task owns the
+            # connection from this point until performance ends.
+            self.choreography_engine._performing = True
             asyncio.create_task(self._run_performance(routine_key))
-            return f"Starting {routine_key} performance! Stand back!", -1
+            # Return -1 to tell handle_command to skip TTS playback;
+            # the choreography engine handles all audio from here.
+            return f"Performance {routine_key} started", -1
 
         # ── Check for geography quiz answer (if quiz is active) ──
         if self.geography_buddy and self.geography_buddy.quiz_active:
@@ -545,11 +551,16 @@ class CommandRouter:
     async def _run_performance(self, routine_key: str):
         """Run a choreographed performance in the background."""
         try:
+            logger.info(f"Background performance task started: {routine_key}")
             result = await self.choreography_engine.perform(routine_key)
             if not result["success"]:
                 logger.error(f"Performance failed: {result['message']}")
+            else:
+                logger.info(f"Performance completed successfully: {routine_key}")
         except Exception as e:
             logger.error(f"Performance error: {e}")
+            import traceback
+            traceback.print_exc()
 
 
 # Global router instance

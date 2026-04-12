@@ -1,0 +1,1597 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Fido">
+<meta name="theme-color" content="#1a1a2e">
+<link rel="manifest" href="/manifest.json">
+<link rel="apple-touch-icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🐕</text></svg>">
+<title>Fido</title>
+<style>
+/* ── Reset & Base ───────────────────────────────────────── */
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+:root {
+  --bg: #1a1a2e;
+  --surface: #16213e;
+  --surface-light: #1e2d4d;
+  --text: #eee;
+  --text-dim: #999;
+  --accent: #e94560;
+  --accent-glow: rgba(233, 69, 96, 0.3);
+  --green: #27ae60;
+  --blue: #3498db;
+  --purple: #9b59b6;
+  --orange: #e67e22;
+  --yellow: #f1c40f;
+  --pink: #e91e90;
+  --teal: #1abc9c;
+  --radius: 16px;
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+html, body {
+  height: 100%;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  overflow: hidden;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* ── Screens ────────────────────────────────────────────── */
+.screen {
+  display: none;
+  height: 100%;
+  flex-direction: column;
+}
+.screen.active { display: flex; }
+
+/* ── Profile Select Screen ──────────────────────────────── */
+#profile-screen {
+  align-items: center;
+  justify-content: center;
+  gap: 24px;
+  padding: 32px;
+}
+
+#profile-screen h1 {
+  font-size: 42px;
+  margin-bottom: 8px;
+}
+
+#profile-screen p {
+  color: var(--text-dim);
+  font-size: 16px;
+  margin-bottom: 16px;
+}
+
+.profile-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+  width: 100%;
+  max-width: 400px;
+}
+
+.profile-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 24px 16px;
+  border: none;
+  border-radius: var(--radius);
+  font-size: 18px;
+  font-weight: 600;
+  color: white;
+  cursor: pointer;
+  transition: transform 0.15s, box-shadow 0.15s;
+  -webkit-tap-highlight-color: transparent;
+}
+.profile-btn:active { transform: scale(0.95); }
+.profile-btn .emoji { font-size: 40px; }
+
+.profile-btn[data-profile="greg"]   { background: linear-gradient(135deg, #2c3e50, #3498db); }
+.profile-btn[data-profile="kelly"]  { background: linear-gradient(135deg, #8e44ad, #c39bd3); }
+.profile-btn[data-profile="hannah"] { background: linear-gradient(135deg, #e74c3c, #e94560); }
+.profile-btn[data-profile="ari"]    { background: linear-gradient(135deg, #27ae60, #2ecc71); }
+.profile-btn[data-profile="guest"]  { background: linear-gradient(135deg, #7f8c8d, #95a5a6); grid-column: 1 / -1; }
+
+/* ── Main App Screen ────────────────────────────────────── */
+#app-screen {
+  height: 100%;
+  overflow: hidden;
+}
+
+/* Header */
+.app-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  background: var(--surface);
+  border-bottom: 1px solid rgba(255,255,255,0.05);
+  flex-shrink: 0;
+}
+
+.app-header .logo {
+  font-size: 20px;
+  font-weight: 700;
+}
+
+.app-header .profile-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px;
+  border-radius: 20px;
+  background: var(--surface-light);
+  font-size: 14px;
+  cursor: pointer;
+  border: none;
+  color: var(--text);
+}
+
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.status-dot.connected { background: var(--green); }
+
+/* Content area */
+.app-content {
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 16px;
+  padding-bottom: calc(80px + var(--safe-bottom));
+  -webkit-overflow-scrolling: touch;
+}
+
+/* ── Section Headers ────────────────────────────────────── */
+.section-title {
+  font-size: 13px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 1.5px;
+  color: var(--text-dim);
+  margin: 20px 0 12px;
+}
+.section-title:first-child { margin-top: 4px; }
+
+/* ── Button Grid ────────────────────────────────────────── */
+.btn-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+}
+
+.btn-grid.large {
+  grid-template-columns: repeat(2, 1fr);
+  gap: 14px;
+}
+
+.btn-grid.single {
+  grid-template-columns: 1fr;
+}
+
+/* ── Trick/Action Buttons ───────────────────────────────── */
+.trick-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 16px 8px;
+  border: none;
+  border-radius: var(--radius);
+  background: var(--surface-light);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 0.12s, background 0.2s;
+  min-height: 80px;
+  position: relative;
+  overflow: hidden;
+}
+
+.trick-btn:active {
+  transform: scale(0.93);
+}
+
+.trick-btn .icon {
+  font-size: 28px;
+  line-height: 1;
+}
+
+.trick-btn.large-btn {
+  min-height: 110px;
+  gap: 8px;
+}
+.trick-btn.large-btn .icon { font-size: 36px; }
+.trick-btn.large-btn .label { font-size: 16px; }
+
+/* Color variants */
+.trick-btn.red     { background: linear-gradient(135deg, #c0392b, #e74c3c); }
+.trick-btn.orange  { background: linear-gradient(135deg, #d35400, #e67e22); }
+.trick-btn.yellow  { background: linear-gradient(135deg, #c9960c, #f1c40f); color: #333; }
+.trick-btn.green   { background: linear-gradient(135deg, #1e8449, #27ae60); }
+.trick-btn.blue    { background: linear-gradient(135deg, #2471a3, #3498db); }
+.trick-btn.purple  { background: linear-gradient(135deg, #7d3c98, #9b59b6); }
+.trick-btn.pink    { background: linear-gradient(135deg, #c2185b, #e91e90); }
+.trick-btn.teal    { background: linear-gradient(135deg, #148f77, #1abc9c); }
+.trick-btn.dark    { background: linear-gradient(135deg, #2c3e50, #34495e); }
+
+/* Ripple effect */
+.trick-btn::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: rgba(255,255,255,0.15);
+  border-radius: inherit;
+  opacity: 0;
+  transition: opacity 0.3s;
+}
+.trick-btn:active::after { opacity: 1; }
+
+/* ── Party Mode Toggle ──────────────────────────────────── */
+.party-toggle {
+  width: 100%;
+  padding: 18px;
+  border: 2px dashed var(--accent);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--accent);
+  font-size: 18px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.3s;
+}
+.party-toggle.on {
+  background: var(--accent);
+  color: white;
+  border-style: solid;
+  animation: partyPulse 1s infinite alternate;
+}
+@keyframes partyPulse {
+  from { box-shadow: 0 0 10px var(--accent-glow); }
+  to   { box-shadow: 0 0 30px var(--accent-glow), 0 0 60px rgba(233,69,96,0.15); }
+}
+
+/* ── Molly Safe Mode Toggle ─────────────────────────────── */
+.toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 16px;
+  background: var(--surface-light);
+  border-radius: var(--radius);
+  margin-bottom: 10px;
+}
+
+.toggle-row .label { font-size: 15px; font-weight: 600; }
+.toggle-row .sublabel { font-size: 12px; color: var(--text-dim); }
+
+.toggle-switch {
+  width: 50px;
+  height: 28px;
+  background: #555;
+  border-radius: 14px;
+  position: relative;
+  cursor: pointer;
+  transition: background 0.3s;
+  border: none;
+}
+.toggle-switch.on { background: var(--green); }
+.toggle-switch::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 22px;
+  height: 22px;
+  background: white;
+  border-radius: 50%;
+  transition: transform 0.3s;
+}
+.toggle-switch.on::after { transform: translateX(22px); }
+
+/* ── Bottom Nav ─────────────────────────────────────────── */
+.bottom-nav {
+  display: flex;
+  background: var(--surface);
+  border-top: 1px solid rgba(255,255,255,0.05);
+  padding-bottom: var(--safe-bottom);
+  flex-shrink: 0;
+}
+
+.nav-btn {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 10px 0;
+  border: none;
+  background: none;
+  color: var(--text-dim);
+  font-size: 11px;
+  cursor: pointer;
+  transition: color 0.2s;
+}
+.nav-btn .nav-icon { font-size: 22px; }
+.nav-btn.active { color: var(--accent); }
+
+/* ── Geography Quiz Overlay ─────────────────────────────── */
+.quiz-overlay {
+  display: none;
+  position: fixed;
+  inset: 0;
+  background: var(--bg);
+  z-index: 100;
+  flex-direction: column;
+}
+.quiz-overlay.active { display: flex; }
+
+.quiz-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  background: var(--surface);
+}
+
+.quiz-close {
+  padding: 8px 16px;
+  border: none;
+  border-radius: 8px;
+  background: var(--surface-light);
+  color: var(--text);
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.quiz-content {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 32px;
+  gap: 24px;
+  text-align: center;
+}
+
+.quiz-question {
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.quiz-answers {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  width: 100%;
+  max-width: 400px;
+}
+
+.quiz-answer-btn {
+  padding: 18px 16px;
+  border: 2px solid var(--surface-light);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 16px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+.quiz-answer-btn:active { transform: scale(0.95); }
+.quiz-answer-btn.correct { border-color: var(--green); background: rgba(39,174,96,0.2); }
+.quiz-answer-btn.wrong   { border-color: var(--accent); background: rgba(233,69,96,0.2); }
+
+.quiz-score {
+  font-size: 16px;
+  color: var(--text-dim);
+}
+
+/* ── Feedback Toast ─────────────────────────────────────── */
+.toast {
+  position: fixed;
+  bottom: 100px;
+  left: 50%;
+  transform: translateX(-50%) translateY(100px);
+  background: var(--surface);
+  color: var(--text);
+  padding: 12px 24px;
+  border-radius: 12px;
+  font-size: 15px;
+  font-weight: 600;
+  box-shadow: 0 4px 20px rgba(0,0,0,0.4);
+  transition: transform 0.3s;
+  z-index: 200;
+  pointer-events: none;
+}
+.toast.show { transform: translateX(-50%) translateY(0); }
+
+/* ── Admin: Trick Category Collapse ─────────────────────── */
+.category-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 0;
+  cursor: pointer;
+}
+.category-header .arrow {
+  transition: transform 0.2s;
+  font-size: 14px;
+  color: var(--text-dim);
+}
+.category-header.collapsed .arrow { transform: rotate(-90deg); }
+.category-body { overflow: hidden; transition: max-height 0.3s; }
+.category-body.collapsed { max-height: 0 !important; }
+
+/* ── Volume Slider ──────────────────────────────────────── */
+.volume-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  background: var(--surface-light);
+  border-radius: var(--radius);
+  margin-bottom: 10px;
+}
+.volume-row .vol-icon { font-size: 22px; flex-shrink: 0; }
+.volume-row input[type="range"] {
+  flex: 1;
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  border-radius: 3px;
+  background: #444;
+  outline: none;
+}
+.volume-row input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--accent);
+  cursor: pointer;
+}
+.volume-row .vol-val {
+  width: 36px;
+  text-align: center;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-dim);
+  flex-shrink: 0;
+}
+
+/* ── Mode Buttons ───────────────────────────────────────── */
+.mode-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+}
+.mode-btn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 2px solid var(--surface-light);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+.mode-btn:active { transform: scale(0.95); }
+.mode-btn.active-mode { border-color: var(--green); background: rgba(39,174,96,0.15); }
+.mode-btn .mode-icon { font-size: 22px; }
+
+/* ── Joystick ───────────────────────────────────────────── */
+.joystick-container {
+  display: flex;
+  justify-content: center;
+  gap: 40px;
+  padding: 16px 0;
+}
+
+.joystick-zone {
+  position: relative;
+  width: 150px;
+  height: 150px;
+  border-radius: 50%;
+  background: var(--surface-light);
+  border: 2px solid rgba(255,255,255,0.1);
+  touch-action: none;
+}
+
+.joystick-knob {
+  position: absolute;
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  background: var(--accent);
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  box-shadow: 0 2px 10px rgba(233,69,96,0.4);
+  pointer-events: none;
+  transition: background 0.2s;
+}
+
+.joystick-label {
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-dim);
+  margin-top: 8px;
+  font-weight: 600;
+}
+
+/* ── LED Color Picker ───────────────────────────────────── */
+.led-grid {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.led-btn {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: 3px solid transparent;
+  cursor: pointer;
+  transition: transform 0.15s, border-color 0.2s;
+}
+.led-btn:active { transform: scale(0.9); }
+.led-btn.active-led { border-color: white; box-shadow: 0 0 12px rgba(255,255,255,0.3); }
+
+/* ── Responsive tweaks ──────────────────────────────────── */
+@media (min-width: 500px) {
+  .btn-grid { grid-template-columns: repeat(4, 1fr); }
+  .btn-grid.large { grid-template-columns: repeat(3, 1fr); }
+}
+</style>
+</head>
+<body>
+
+<!-- ═══════════════════════════════════════════════════════════
+     PROFILE SELECT SCREEN
+     ═══════════════════════════════════════════════════════════ -->
+<div id="profile-screen" class="screen active">
+  <div style="text-align:center">
+    <h1>🐕 Fido</h1>
+    <p>Who's playing?</p>
+  </div>
+  <div class="profile-grid">
+    <button class="profile-btn" data-profile="greg">
+      <span class="emoji">👨</span> Greg
+    </button>
+    <button class="profile-btn" data-profile="kelly">
+      <span class="emoji">👩</span> Kelly
+    </button>
+    <button class="profile-btn" data-profile="hannah">
+      <span class="emoji">🎭</span> Hannah
+    </button>
+    <button class="profile-btn" data-profile="ari">
+      <span class="emoji">🌍</span> Ari
+    </button>
+    <button class="profile-btn" data-profile="guest">
+      <span class="emoji">👋</span> Guest
+    </button>
+  </div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════════
+     MAIN APP SCREEN
+     ═══════════════════════════════════════════════════════════ -->
+<div id="app-screen" class="screen">
+  <div class="app-header">
+    <span class="logo">🐕 Fido</span>
+    <button class="profile-chip" id="profile-chip" onclick="switchProfile()">
+      <span class="status-dot" id="status-dot"></span>
+      <span id="profile-name"></span>
+    </button>
+  </div>
+
+  <!-- Tab content area -->
+  <div class="app-content" id="app-content"></div>
+
+  <!-- Bottom navigation -->
+  <div class="bottom-nav" id="bottom-nav"></div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════════
+     GEOGRAPHY QUIZ OVERLAY
+     ═══════════════════════════════════════════════════════════ -->
+<div class="quiz-overlay" id="quiz-overlay">
+  <div class="quiz-header">
+    <span style="font-size:18px;font-weight:700">🌍 Geography Quiz</span>
+    <button class="quiz-close" onclick="closeQuiz()">Done</button>
+  </div>
+  <div class="quiz-content" id="quiz-content"></div>
+</div>
+
+<!-- Toast -->
+<div class="toast" id="toast"></div>
+
+<script>
+/* ═══════════════════════════════════════════════════════════════
+   DATA: Tricks, Routines, Sounds, Geography
+   ═══════════════════════════════════════════════════════════════ */
+
+const TRICKS = {
+  greetings: {
+    label: "Greetings & Expressions",
+    items: [
+      { id: 1016, name: "Wave",      icon: "👋",  color: "blue" },
+      { id: 1036, name: "Heart",     icon: "💖",  color: "pink" },
+      { id: 1029, name: "Bow",       icon: "🎩",  color: "purple" },
+      { id: 1020, name: "Happy",     icon: "😄",  color: "yellow" },
+      { id: 1028, name: "Pose",      icon: "📸",  color: "teal" },
+    ]
+  },
+  dance: {
+    label: "Dance & Style",
+    items: [
+      { id: 1022, name: "Dance 1",     icon: "💃", color: "pink" },
+      { id: 1023, name: "Dance 2",     icon: "🕺", color: "purple" },
+      { id: 1033, name: "Wiggle",      icon: "🍑", color: "orange" },
+      { id: 1305, name: "Moonwalk",    icon: "🌙", color: "purple" },
+      { id: 1302, name: "Cross Step",  icon: "🦶", color: "teal" },
+      { id: 1303, name: "Side Step",   icon: "👟", color: "blue" },
+      { id: 1051, name: "Strut",       icon: "🚶", color: "green" },
+    ]
+  },
+  acrobatic: {
+    label: "Acrobatic",
+    items: [
+      { id: 1030, name: "Front Flip",  icon: "🤸", color: "red" },
+      { id: 1044, name: "Back Flip",   icon: "🔄", color: "red" },
+      { id: 1042, name: "Left Flip",   icon: "↩️",  color: "orange" },
+      { id: 1043, name: "Right Flip",  icon: "↪️",  color: "orange" },
+      { id: 1031, name: "Jump",        icon: "⬆️",  color: "green" },
+      { id: 1032, name: "Pounce",      icon: "🐾",  color: "teal" },
+      { id: 1301, name: "Handstand",   icon: "🤙",  color: "blue" },
+      { id: 1304, name: "Bound",       icon: "🦘", color: "green" },
+    ]
+  },
+  movement: {
+    label: "Movement & Tricks",
+    items: [
+      { id: 1017, name: "Stretch",     icon: "🧘", color: "blue" },
+      { id: 1021, name: "Roll Over",   icon: "🔁", color: "orange" },
+      { id: 1035, name: "Slow Walk",   icon: "🐢", color: "green" },
+      { id: 1039, name: "Stand Out",   icon: "🌟", color: "yellow" },
+    ]
+  },
+  posture: {
+    label: "Basics",
+    items: [
+      { id: 1004, name: "Stand Up",  icon: "🧍", color: "dark" },
+      { id: 1009, name: "Sit",       icon: "🪑", color: "dark" },
+      { id: 1010, name: "Rise",      icon: "🔼", color: "dark" },
+      { id: 1005, name: "Lie Down",  icon: "😴", color: "dark" },
+      { id: 1002, name: "Balance",   icon: "⚖️",  color: "dark" },
+      { id: 1003, name: "Stay",      icon: "✋", color: "dark" },
+      { id: 1006, name: "Recover",   icon: "🆙", color: "dark" },
+      { id: 1001, name: "Go Limp",   icon: "🫠", color: "dark" },
+    ]
+  }
+};
+
+const LED_COLORS = [
+  { name: "white",  label: "White",  hex: "#ffffff" },
+  { name: "red",    label: "Red",    hex: "#e74c3c" },
+  { name: "yellow", label: "Yellow", hex: "#f1c40f" },
+  { name: "blue",   label: "Blue",   hex: "#3498db" },
+  { name: "green",  label: "Green",  hex: "#27ae60" },
+  { name: "cyan",   label: "Cyan",   hex: "#1abc9c" },
+  { name: "purple", label: "Purple", hex: "#9b59b6" },
+];
+
+const ROUTINES = [
+  { name: "ymca",     label: "YMCA",          icon: "🏗️", color: "blue",   desc: "2 min dance routine" },
+  { name: "yakkos",   label: "Yakko's World", icon: "🌍", color: "green",  desc: "Nations of the World" },
+  { name: "hamilton",  label: "Hamilton",       icon: "🎭", color: "red",    desc: "90 sec surprise" },
+];
+
+const SOUNDS = [
+  { file: "drumroll.mp3", label: "Drumroll", icon: "🥁", color: "orange" },
+];
+
+// Gentle tricks only (for Molly-safe mode)
+const MOLLY_SAFE_IDS = new Set([1004, 1009, 1005, 1016, 1029, 1036, 1017, 1002, 1003]);
+
+/* ═══════════════════════════════════════════════════════════════
+   GEOGRAPHY QUIZ DATA (subset, enough for a fun session)
+   ═══════════════════════════════════════════════════════════════ */
+const COUNTRIES = [
+  { name: "Japan",       flag: "🇯🇵", continent: "Asia",          fact: "Japan has over 6,800 islands!" },
+  { name: "Brazil",      flag: "🇧🇷", continent: "South America", fact: "Brazil has the largest rainforest in the world." },
+  { name: "France",      flag: "🇫🇷", continent: "Europe",        fact: "France has the most visited country in the world." },
+  { name: "Australia",   flag: "🇦🇺", continent: "Oceania",       fact: "Australia has animals found nowhere else on Earth." },
+  { name: "Egypt",       flag: "🇪🇬", continent: "Africa",        fact: "The Great Pyramid is over 4,500 years old!" },
+  { name: "Mexico",      flag: "🇲🇽", continent: "North America", fact: "Mexico invented chocolate and popcorn!" },
+  { name: "India",       flag: "🇮🇳", continent: "Asia",          fact: "India has over 1.4 billion people!" },
+  { name: "Italy",       flag: "🇮🇹", continent: "Europe",        fact: "Italy is shaped like a boot!" },
+  { name: "Canada",      flag: "🇨🇦", continent: "North America", fact: "Canada has more lakes than all other countries combined." },
+  { name: "Kenya",       flag: "🇰🇪", continent: "Africa",        fact: "Kenya is home to the fastest animals on land." },
+  { name: "Germany",     flag: "🇩🇪", continent: "Europe",        fact: "Germany has over 1,500 kinds of sausage!" },
+  { name: "China",       flag: "🇨🇳", continent: "Asia",          fact: "The Great Wall of China is over 13,000 miles long." },
+  { name: "Argentina",   flag: "🇦🇷", continent: "South America", fact: "Argentina is named after the Latin word for silver." },
+  { name: "South Korea", flag: "🇰🇷", continent: "Asia",          fact: "South Korea has the fastest internet in the world." },
+  { name: "Norway",      flag: "🇳🇴", continent: "Europe",        fact: "Norway has fjords that are millions of years old." },
+  { name: "Peru",        flag: "🇵🇪", continent: "South America", fact: "Peru is home to Machu Picchu high in the Andes." },
+  { name: "Thailand",    flag: "🇹🇭", continent: "Asia",          fact: "Thailand means 'Land of the Free'!" },
+  { name: "Nigeria",     flag: "🇳🇬", continent: "Africa",        fact: "Nigeria has over 500 different languages!" },
+  { name: "Greece",      flag: "🇬🇷", continent: "Europe",        fact: "The Olympics started in ancient Greece!" },
+  { name: "New Zealand", flag: "🇳🇿", continent: "Oceania",       fact: "New Zealand has more sheep than people!" },
+];
+
+/* ═══════════════════════════════════════════════════════════════
+   STATE
+   ═══════════════════════════════════════════════════════════════ */
+let currentProfile = null;
+let currentTab = 0;
+let mollySafe = false;
+let partyMode = false;
+let connected = false;
+let obstacleAvoidance = false;
+let volume = 70;
+let currentMode = "normal";
+let ledColor = "white";
+
+/* ═══════════════════════════════════════════════════════════════
+   PROFILE HANDLING
+   ═══════════════════════════════════════════════════════════════ */
+
+// Check for saved profile
+const saved = getCookie("fido_profile");
+if (saved) {
+  currentProfile = saved;
+  showApp();
+}
+
+document.querySelectorAll(".profile-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    currentProfile = btn.dataset.profile;
+    setCookie("fido_profile", currentProfile, 365);
+    showApp();
+  });
+});
+
+function switchProfile() {
+  currentProfile = null;
+  deleteCookie("fido_profile");
+  document.getElementById("profile-screen").classList.add("active");
+  document.getElementById("app-screen").classList.remove("active");
+}
+
+function showApp() {
+  document.getElementById("profile-screen").classList.remove("active");
+  document.getElementById("app-screen").classList.add("active");
+  document.getElementById("profile-name").textContent = capitalize(currentProfile);
+  currentTab = 0;
+  buildNav();
+  renderTab();
+  checkStatus();
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   NAVIGATION (varies by profile)
+   ═══════════════════════════════════════════════════════════════ */
+
+function getNavTabs() {
+  const isAdmin = (currentProfile === "greg" || currentProfile === "kelly");
+  const isHannah = currentProfile === "hannah";
+  const isAri = currentProfile === "ari";
+
+  if (isAdmin) {
+    return [
+      { icon: "🐕", label: "Tricks" },
+      { icon: "🕹️", label: "Drive" },
+      { icon: "🎵", label: "Shows" },
+      { icon: "🌍", label: "Learn" },
+      { icon: "⚙️", label: "Settings" },
+    ];
+  }
+  if (isHannah) {
+    return [
+      { icon: "🎭", label: "My Stuff" },
+      { icon: "🐕", label: "Tricks" },
+      { icon: "🕹️", label: "Drive" },
+      { icon: "🎵", label: "Shows" },
+      { icon: "⚙️", label: "Settings" },
+    ];
+  }
+  if (isAri) {
+    return [
+      { icon: "🌍", label: "My Stuff" },
+      { icon: "🐕", label: "Tricks" },
+      { icon: "🕹️", label: "Drive" },
+      { icon: "🎵", label: "Shows" },
+      { icon: "⚙️", label: "Settings" },
+    ];
+  }
+  // Guest
+  return [
+    { icon: "🐕", label: "Tricks" },
+    { icon: "🕹️", label: "Drive" },
+    { icon: "🎵", label: "Shows" },
+    { icon: "⚙️", label: "Settings" },
+  ];
+}
+
+function buildNav() {
+  const tabs = getNavTabs();
+  const nav = document.getElementById("bottom-nav");
+  nav.innerHTML = tabs.map((t, i) =>
+    `<button class="nav-btn ${i === 0 ? 'active' : ''}" data-tab="${i}">
+      <span class="nav-icon">${t.icon}</span>${t.label}
+    </button>`
+  ).join("");
+  nav.querySelectorAll(".nav-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      currentTab = parseInt(btn.dataset.tab);
+      nav.querySelectorAll(".nav-btn").forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+      renderTab();
+    });
+  });
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   TAB RENDERING
+   ═══════════════════════════════════════════════════════════════ */
+
+function renderTab() {
+  const el = document.getElementById("app-content");
+  const isAdmin = (currentProfile === "greg" || currentProfile === "kelly");
+
+  if (isAdmin) {
+    switch(currentTab) {
+      case 0: el.innerHTML = renderAllTricks(); break;
+      case 1: el.innerHTML = renderDriveTab(); break;
+      case 2: el.innerHTML = renderShowsTab(); break;
+      case 3: el.innerHTML = renderLearnTab(); break;
+      case 4: el.innerHTML = renderSettingsTab(); break;
+    }
+  } else if (currentProfile === "hannah") {
+    switch(currentTab) {
+      case 0: el.innerHTML = renderHannahHome(); break;
+      case 1: el.innerHTML = renderAllTricks(); break;
+      case 2: el.innerHTML = renderDriveTab(); break;
+      case 3: el.innerHTML = renderShowsTab(); break;
+      case 4: el.innerHTML = renderSettingsTab(); break;
+    }
+  } else if (currentProfile === "ari") {
+    switch(currentTab) {
+      case 0: el.innerHTML = renderAriHome(); break;
+      case 1: el.innerHTML = renderAllTricks(); break;
+      case 2: el.innerHTML = renderDriveTab(); break;
+      case 3: el.innerHTML = renderShowsTab(); break;
+      case 4: el.innerHTML = renderSettingsTab(); break;
+    }
+  } else {
+    // Guest
+    switch(currentTab) {
+      case 0: el.innerHTML = renderGuestTricks(); break;
+      case 1: el.innerHTML = renderDriveTab(); break;
+      case 2: el.innerHTML = renderShowsTab(); break;
+      case 3: el.innerHTML = renderSettingsTab(); break;
+    }
+  }
+  attachButtonHandlers(el);
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   PAGE BUILDERS
+   ═══════════════════════════════════════════════════════════════ */
+
+// ── Hannah's Home Page ───────────────────────────────────────
+function renderHannahHome() {
+  return `
+    <div class="section-title">Just For You, Hannah</div>
+    <div class="btn-grid large">
+      <button class="trick-btn large-btn red" data-routine="hamilton">
+        <span class="icon">🎭</span>
+        <span class="label">Hamilton!</span>
+      </button>
+      <button class="trick-btn large-btn purple" onclick="showArtPrompt()">
+        <span class="icon">🎨</span>
+        <span class="label">Art Prompt</span>
+      </button>
+    </div>
+
+    <div class="section-title">Fun Tricks</div>
+    <div class="btn-grid">
+      ${trickBtn(1036, "Heart", "💖", "pink")}
+      ${trickBtn(1022, "Dance", "💃", "pink")}
+      ${trickBtn(1044, "Backflip", "🔄", "red")}
+      ${trickBtn(1016, "Wave", "👋", "blue")}
+      ${trickBtn(1301, "Handstand", "🤙", "blue")}
+      ${trickBtn(1033, "Wiggle", "🍑", "orange")}
+    </div>
+
+    <div class="section-title">Shows</div>
+    <div class="btn-grid large">
+      ${routineBtn("ymca", "YMCA", "🏗️", "blue")}
+      ${routineBtn("yakkos", "Yakko's World", "🌍", "green")}
+    </div>
+  `;
+}
+
+// ── Ari's Home Page ──────────────────────────────────────────
+function renderAriHome() {
+  return `
+    <div class="section-title">Just For You, Ari</div>
+    <div class="btn-grid large">
+      <button class="trick-btn large-btn green" onclick="openQuiz()">
+        <span class="icon">🌍</span>
+        <span class="label">Geography Quiz!</span>
+      </button>
+      <button class="trick-btn large-btn teal" data-routine="yakkos">
+        <span class="icon">🎵</span>
+        <span class="label">Yakko's World</span>
+      </button>
+    </div>
+
+    <div class="section-title">Fun Tricks</div>
+    <div class="btn-grid">
+      ${trickBtn(1016, "Wave", "👋", "blue")}
+      ${trickBtn(1031, "Jump", "⬆️", "green")}
+      ${trickBtn(1044, "Backflip", "🔄", "red")}
+      ${trickBtn(1036, "Heart", "💖", "pink")}
+      ${trickBtn(1305, "Moonwalk", "🌙", "purple")}
+      ${trickBtn(1032, "Pounce", "🐾", "teal")}
+    </div>
+
+    <div class="section-title">More Shows</div>
+    <div class="btn-grid large">
+      ${routineBtn("ymca", "YMCA", "🏗️", "blue")}
+      ${routineBtn("hamilton", "Hamilton", "🎭", "red")}
+    </div>
+  `;
+}
+
+// ── All Tricks Page (shared by kids and admin) ──────────────
+function renderAllTricks() {
+  let html = "";
+  for (const [key, cat] of Object.entries(TRICKS)) {
+    let items = cat.items;
+    if (mollySafe) items = items.filter(t => MOLLY_SAFE_IDS.has(t.id));
+    if (items.length === 0) continue;
+    html += `
+      <div class="section-title">${cat.label}</div>
+      <div class="btn-grid">
+        ${items.map(t => trickBtn(t.id, t.name, t.icon, t.color)).join("")}
+      </div>
+    `;
+  }
+  return html;
+}
+
+// ── Guest Page ───────────────────────────────────────────────
+function renderGuestTricks() {
+  return renderAllTricks();
+}
+
+// ── Admin Control Page ───────────────────────────────────────
+function renderAdminControl() {
+  return renderAllTricks();
+}
+
+// ── Shows Tab ────────────────────────────────────────────────
+function renderShowsTab() {
+  return `
+    <div class="section-title">Dance Routines</div>
+    <div class="btn-grid large">
+      ${ROUTINES.map(r => routineBtn(r.name, r.label, r.icon, r.color)).join("")}
+    </div>
+
+    <div class="section-title">Sound Effects</div>
+    <div class="btn-grid">
+      ${SOUNDS.map(s => soundBtn(s.file, s.label, s.icon, s.color)).join("")}
+    </div>
+
+    <div class="section-title" style="margin-top:24px">Party Mode</div>
+    <button class="party-toggle ${partyMode ? 'on' : ''}" onclick="toggleParty()">
+      ${partyMode ? "🎉 PARTY MODE ON 🎉" : "🎉 Start Party Mode"}
+    </button>
+  `;
+}
+
+// ── Learn Tab (admin) ────────────────────────────────────────
+function renderLearnTab() {
+  return `
+    <div class="section-title">Education</div>
+    <div class="btn-grid large">
+      <button class="trick-btn large-btn green" onclick="openQuiz()">
+        <span class="icon">🌍</span>
+        <span class="label">Geography Quiz</span>
+      </button>
+      <button class="trick-btn large-btn purple" onclick="showArtPrompt()">
+        <span class="icon">🎨</span>
+        <span class="label">Art Prompt</span>
+      </button>
+    </div>
+  `;
+}
+
+// ── Drive Tab (joystick) ─────────────────────────────────────
+function renderDriveTab() {
+  return `
+    <div class="section-title">Move Fido</div>
+    <div class="joystick-container">
+      <div>
+        <div class="joystick-zone" id="joy-move">
+          <div class="joystick-knob" id="joy-move-knob"></div>
+        </div>
+        <div class="joystick-label">Move</div>
+      </div>
+      <div>
+        <div class="joystick-zone" id="joy-turn">
+          <div class="joystick-knob" id="joy-turn-knob"></div>
+        </div>
+        <div class="joystick-label">Turn</div>
+      </div>
+    </div>
+
+    <div class="section-title">Quick Actions</div>
+    <div class="btn-grid">
+      ${trickBtn(1004, "Stand", "🧍", "dark")}
+      ${trickBtn(1009, "Sit", "🪑", "dark")}
+      ${trickBtn(1005, "Lie Down", "😴", "dark")}
+      ${trickBtn(1003, "Stop", "✋", "red")}
+      ${trickBtn(1006, "Recover", "🆙", "green")}
+      ${trickBtn(1001, "E-Stop", "🛑", "red")}
+    </div>
+
+    <div class="section-title">Body Adjust</div>
+    <div class="volume-row">
+      <span class="vol-icon">↕️</span>
+      <input type="range" min="-60" max="60" value="0"
+             oninput="sendBodyHeight(this.value)">
+      <span class="vol-val">Height</span>
+    </div>
+  `;
+}
+
+// ── Settings Tab (shared by all profiles) ────────────────────
+function renderSettingsTab() {
+  const isAdmin = (currentProfile === "greg" || currentProfile === "kelly");
+
+  let html = `
+    <div class="section-title">Volume</div>
+    <div class="volume-row">
+      <span class="vol-icon">🔈</span>
+      <input type="range" min="0" max="100" value="${volume}"
+             oninput="updateVolume(this.value)">
+      <span class="vol-val" id="vol-val">${volume}%</span>
+    </div>
+
+    <div class="section-title">Robot Mode</div>
+    <div class="mode-grid">
+      <button class="mode-btn ${currentMode === 'normal' ? 'active-mode' : ''}"
+              onclick="setMode('normal')">
+        <span class="mode-icon">🐕</span> Normal
+      </button>
+      <button class="mode-btn ${currentMode === 'stairs' ? 'active-mode' : ''}"
+              onclick="setMode('stairs')">
+        <span class="mode-icon">🪜</span> Stairs
+      </button>
+      <button class="mode-btn ${currentMode === 'fast' ? 'active-mode' : ''}"
+              onclick="setMode('fast')">
+        <span class="mode-icon">⚡</span> Fast
+      </button>
+      <button class="mode-btn ${currentMode === 'locked' ? 'active-mode' : ''}"
+              onclick="setMode('locked')">
+        <span class="mode-icon">🔒</span> Lock
+      </button>
+    </div>
+
+    <div class="section-title">Face Light</div>
+    <div class="led-grid">
+      ${LED_COLORS.map(c =>
+        `<button class="led-btn ${ledColor === c.name ? 'active-led' : ''}"
+                style="background:${c.hex}"
+                onclick="setLedColor('${c.name}')"></button>`
+      ).join("")}
+    </div>
+
+    <div class="section-title">Safety</div>
+    <div class="toggle-row">
+      <div>
+        <div class="label">🚧 Obstacle Avoidance</div>
+        <div class="sublabel">Robot avoids objects while moving</div>
+      </div>
+      <button class="toggle-switch ${obstacleAvoidance ? 'on' : ''}"
+              onclick="toggleObstacleAvoidance()"></button>
+    </div>
+    <div class="toggle-row">
+      <div>
+        <div class="label">🐕 Molly-Safe Mode</div>
+        <div class="sublabel">Gentle tricks only (no flips or jumps)</div>
+      </div>
+      <button class="toggle-switch ${mollySafe ? 'on' : ''}" onclick="toggleMolly()"></button>
+    </div>
+  `;
+
+  if (isAdmin) {
+    html += `
+    <div class="section-title">Scheduled Routines</div>
+    <div class="toggle-row">
+      <div>
+        <div class="label">☀️ Morning Wake-Up</div>
+        <div class="sublabel">7:00 AM, gentle dance + music</div>
+      </div>
+      <button class="toggle-switch" disabled></button>
+    </div>
+    <div class="toggle-row">
+      <div>
+        <div class="label">🌙 Bedtime Reminder</div>
+        <div class="sublabel">7:45 PM, calm audio + lie down</div>
+      </div>
+      <button class="toggle-switch" disabled></button>
+    </div>
+    <div class="toggle-row">
+      <div>
+        <div class="label">🕯️ Shabbat Greeting</div>
+        <div class="sublabel">Friday sunset, quiet greeting</div>
+      </div>
+      <button class="toggle-switch" disabled></button>
+    </div>
+    `;
+  }
+
+  html += `
+    <div class="section-title">Profile</div>
+    <div class="toggle-row" onclick="switchProfile()" style="cursor:pointer">
+      <div>
+        <div class="label">Switch Profile</div>
+        <div class="sublabel">Currently: ${capitalize(currentProfile)}</div>
+      </div>
+      <span style="font-size:20px">→</span>
+    </div>
+
+    <div style="text-align:center; margin-top:24px; color:var(--text-dim); font-size:12px">
+      Fido Home Companion v1.0<br>
+      <span id="connection-text">${connected ? "Connected to robot" : "Robot not connected (sim mode)"}</span>
+    </div>
+  `;
+  return html;
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   BUTTON BUILDERS
+   ═══════════════════════════════════════════════════════════════ */
+
+function trickBtn(id, name, icon, color) {
+  return `<button class="trick-btn ${color}" data-trick="${id}">
+    <span class="icon">${icon}</span>
+    <span class="label">${name}</span>
+  </button>`;
+}
+
+function routineBtn(name, label, icon, color) {
+  return `<button class="trick-btn large-btn ${color}" data-routine="${name}">
+    <span class="icon">${icon}</span>
+    <span class="label">${label}</span>
+  </button>`;
+}
+
+function soundBtn(file, label, icon, color) {
+  return `<button class="trick-btn ${color}" data-sound="${file}">
+    <span class="icon">${icon}</span>
+    <span class="label">${label}</span>
+  </button>`;
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   EVENT HANDLERS
+   ═══════════════════════════════════════════════════════════════ */
+
+function attachButtonHandlers(root) {
+  root.querySelectorAll("[data-trick]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const id = parseInt(btn.dataset.trick);
+      sendTrick(id);
+      showToast(`${btn.querySelector('.label').textContent}!`);
+    });
+  });
+  root.querySelectorAll("[data-routine]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const name = btn.dataset.routine;
+      sendRoutine(name);
+      showToast(`Starting ${btn.querySelector('.label').textContent}...`);
+    });
+  });
+  root.querySelectorAll("[data-sound]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const file = btn.dataset.sound;
+      sendSound(file);
+      showToast(`Playing ${btn.querySelector('.label').textContent}`);
+    });
+  });
+}
+
+function toggleMolly() {
+  mollySafe = !mollySafe;
+  renderTab();
+}
+
+function toggleParty() {
+  partyMode = !partyMode;
+  fetch("/api/party", { method: "POST" }).catch(() => {});
+  renderTab();
+}
+
+function toggleObstacleAvoidance() {
+  obstacleAvoidance = !obstacleAvoidance;
+  fetch("/api/setting", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ key: "obstacle_avoidance", value: obstacleAvoidance })
+  }).catch(() => {});
+  showToast(obstacleAvoidance ? "Obstacle avoidance ON" : "Obstacle avoidance OFF");
+  renderTab();
+}
+
+function updateVolume(val) {
+  volume = parseInt(val);
+  const el = document.getElementById("vol-val");
+  if (el) el.textContent = volume + "%";
+  // Debounce the API call
+  clearTimeout(updateVolume._timer);
+  updateVolume._timer = setTimeout(() => {
+    fetch("/api/setting", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ key: "volume", value: volume })
+    }).catch(() => {});
+  }, 300);
+}
+
+function setMode(mode) {
+  currentMode = mode;
+  fetch("/api/setting", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ key: "mode", value: mode })
+  }).catch(() => {});
+  const labels = { normal: "Normal mode", stairs: "Stair climbing mode", fast: "Fast mode", locked: "Robot locked" };
+  showToast(labels[mode] || mode);
+  renderTab();
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   LED COLOR
+   ═══════════════════════════════════════════════════════════════ */
+
+function setLedColor(color) {
+  ledColor = color;
+  fetch("/api/setting", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ key: "led_color", value: color })
+  }).catch(() => {});
+  showToast(`Light: ${color}`);
+  renderTab();
+}
+
+function sendBodyHeight(val) {
+  fetch("/api/setting", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ key: "body_height", value: parseInt(val) })
+  }).catch(() => {});
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   JOYSTICK
+   ═══════════════════════════════════════════════════════════════ */
+
+let moveInterval = null;
+
+function initJoysticks() {
+  setupJoystick("joy-move", "joy-move-knob", (x, y) => {
+    // x = left/right strafe, y = forward/back
+    sendMove(y * 0.8, x * 0.4, 0);
+  });
+  setupJoystick("joy-turn", "joy-turn-knob", (x, y) => {
+    // x = rotate left/right
+    sendMove(0, 0, x * 1.5);
+  });
+}
+
+function setupJoystick(zoneId, knobId, onChange) {
+  const zone = document.getElementById(zoneId);
+  const knob = document.getElementById(knobId);
+  if (!zone || !knob) return;
+
+  const radius = zone.offsetWidth / 2;
+  const knobR = knob.offsetWidth / 2;
+  const maxDist = radius - knobR;
+  let active = false;
+
+  function update(clientX, clientY) {
+    const rect = zone.getBoundingClientRect();
+    const cx = rect.left + radius;
+    const cy = rect.top + radius;
+    let dx = clientX - cx;
+    let dy = clientY - cy;
+    const dist = Math.sqrt(dx * dx + dy * dy);
+    if (dist > maxDist) {
+      dx = dx / dist * maxDist;
+      dy = dy / dist * maxDist;
+    }
+    knob.style.transform = `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px))`;
+    onChange(dx / maxDist, -dy / maxDist); // normalize to -1..1, invert Y
+  }
+
+  function reset() {
+    active = false;
+    knob.style.transform = "translate(-50%, -50%)";
+    onChange(0, 0);
+    clearInterval(moveInterval);
+    moveInterval = null;
+  }
+
+  zone.addEventListener("touchstart", (e) => {
+    e.preventDefault();
+    active = true;
+    update(e.touches[0].clientX, e.touches[0].clientY);
+  }, { passive: false });
+
+  zone.addEventListener("touchmove", (e) => {
+    e.preventDefault();
+    if (active) update(e.touches[0].clientX, e.touches[0].clientY);
+  }, { passive: false });
+
+  zone.addEventListener("touchend", reset);
+  zone.addEventListener("touchcancel", reset);
+
+  // Mouse support for desktop testing
+  zone.addEventListener("mousedown", (e) => {
+    active = true;
+    update(e.clientX, e.clientY);
+    const onMove = (e2) => { if (active) update(e2.clientX, e2.clientY); };
+    const onUp = () => { reset(); window.removeEventListener("mousemove", onMove); window.removeEventListener("mouseup", onUp); };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  });
+}
+
+let lastMoveTime = 0;
+function sendMove(vx, vy, vyaw) {
+  const now = Date.now();
+  if (now - lastMoveTime < 200) return; // throttle to 200ms
+  lastMoveTime = now;
+  if (Math.abs(vx) < 0.05 && Math.abs(vy) < 0.05 && Math.abs(vyaw) < 0.05) return;
+  fetch("/api/move", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ vx: +vx.toFixed(2), vy: +vy.toFixed(2), vyaw: +vyaw.toFixed(2) })
+  }).catch(() => {});
+}
+
+// Re-init joysticks after tab render
+const origRenderTab = renderTab;
+renderTab = function() {
+  origRenderTab();
+  setTimeout(initJoysticks, 50);
+};
+
+/* ═══════════════════════════════════════════════════════════════
+   ART PROMPT GENERATOR
+   ═══════════════════════════════════════════════════════════════ */
+
+const ART_PROMPTS = [
+  "Draw your favorite animal wearing a fancy hat",
+  "Paint a sunset on another planet",
+  "Sketch Fido doing a backflip over a rainbow",
+  "Create a portrait of a tree with a face",
+  "Draw an underwater city where fish go to school",
+  "Design a robot that makes breakfast",
+  "Paint what music looks like",
+  "Draw a map of an imaginary country",
+  "Sketch a house made entirely of candy",
+  "Create an alien that would be your friend",
+  "Draw what the inside of a cloud looks like",
+  "Paint a dragon reading a book",
+  "Design a new kind of vehicle for the year 3000",
+  "Draw a self-portrait as a superhero",
+  "Sketch the view from the top of the tallest mountain",
+  "Create a new constellation and its story",
+  "Draw a day in the life of a raindrop",
+  "Paint your happiest memory",
+  "Design a new flag for the Friedlander family",
+  "Draw Fido and Molly on an adventure together",
+];
+
+function showArtPrompt() {
+  const prompt = ART_PROMPTS[Math.floor(Math.random() * ART_PROMPTS.length)];
+  showToast(`🎨 ${prompt}`);
+  // Also tell the robot to say it
+  sendRoutine("art_prompt");
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   GEOGRAPHY QUIZ
+   ═══════════════════════════════════════════════════════════════ */
+
+let quizScore = 0;
+let quizTotal = 0;
+let quizCountry = null;
+
+function openQuiz() {
+  quizScore = 0;
+  quizTotal = 0;
+  document.getElementById("quiz-overlay").classList.add("active");
+  nextQuestion();
+}
+
+function closeQuiz() {
+  document.getElementById("quiz-overlay").classList.remove("active");
+  if (quizTotal > 0) {
+    showToast(`Quiz done! ${quizScore}/${quizTotal} correct!`);
+    if (quizScore === quizTotal && quizTotal >= 3) {
+      sendTrick(1036); // Heart for perfect score
+    }
+  }
+}
+
+function nextQuestion() {
+  const el = document.getElementById("quiz-content");
+  quizCountry = COUNTRIES[Math.floor(Math.random() * COUNTRIES.length)];
+
+  // Generate 3 wrong answers
+  const wrong = COUNTRIES
+    .filter(c => c.name !== quizCountry.name)
+    .sort(() => Math.random() - 0.5)
+    .slice(0, 3);
+
+  const options = [...wrong, quizCountry].sort(() => Math.random() - 0.5);
+
+  el.innerHTML = `
+    <div class="quiz-score">${quizTotal > 0 ? `Score: ${quizScore}/${quizTotal}` : "Let's go!"}</div>
+    <div class="quiz-question">
+      Which country has this flag?<br>
+      <span style="font-size:64px">${quizCountry.flag}</span>
+    </div>
+    <div class="quiz-answers">
+      ${options.map(c =>
+        `<button class="quiz-answer-btn" data-answer="${c.name}">${c.name}</button>`
+      ).join("")}
+    </div>
+  `;
+
+  el.querySelectorAll(".quiz-answer-btn").forEach(btn => {
+    btn.addEventListener("click", () => handleAnswer(btn));
+  });
+}
+
+function handleAnswer(btn) {
+  const isCorrect = btn.dataset.answer === quizCountry.name;
+  quizTotal++;
+
+  // Disable all buttons
+  document.querySelectorAll(".quiz-answer-btn").forEach(b => {
+    b.style.pointerEvents = "none";
+    if (b.dataset.answer === quizCountry.name) b.classList.add("correct");
+    else if (b === btn && !isCorrect) b.classList.add("wrong");
+  });
+
+  if (isCorrect) {
+    quizScore++;
+    sendTrick(1031); // Jump for correct answer
+  }
+
+  const el = document.getElementById("quiz-content");
+  const factDiv = document.createElement("div");
+  factDiv.style.cssText = "font-size:16px; color:var(--text-dim); margin-top:8px;";
+  factDiv.textContent = isCorrect
+    ? `✅ ${quizCountry.fact}`
+    : `❌ It was ${quizCountry.name}! ${quizCountry.fact}`;
+  el.appendChild(factDiv);
+
+  setTimeout(nextQuestion, 2500);
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   API CALLS
+   ═══════════════════════════════════════════════════════════════ */
+
+function sendTrick(sportId) {
+  fetch("/api/trick", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ sport_id: sportId })
+  }).catch(err => console.log("API offline, trick simulated"));
+}
+
+function sendRoutine(name) {
+  fetch("/api/routine", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name })
+  }).catch(err => console.log("API offline, routine simulated"));
+}
+
+function sendSound(file) {
+  fetch("/api/sound", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ file })
+  }).catch(err => console.log("API offline, sound simulated"));
+}
+
+function checkStatus() {
+  fetch("/api/status")
+    .then(r => r.json())
+    .then(data => {
+      connected = data.connected;
+      const dot = document.getElementById("status-dot");
+      if (dot) dot.classList.toggle("connected", connected);
+    })
+    .catch(() => { connected = false; });
+}
+
+// Poll status every 10 seconds
+setInterval(checkStatus, 10000);
+
+/* ═══════════════════════════════════════════════════════════════
+   TOAST
+   ═══════════════════════════════════════════════════════════════ */
+
+let toastTimer = null;
+function showToast(msg) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove("show"), 2500);
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   COOKIES (no localStorage in PWA sandboxes)
+   ═══════════════════════════════════════════════════════════════ */
+
+function setCookie(name, value, days) {
+  const d = new Date();
+  d.setTime(d.getTime() + (days * 24 * 60 * 60 * 1000));
+  document.cookie = `${name}=${value};expires=${d.toUTCString()};path=/;SameSite=Lax`;
+}
+
+function getCookie(name) {
+  const match = document.cookie.match(new RegExp('(^| )' + name + '=([^;]+)'));
+  return match ? match[2] : null;
+}
+
+function deleteCookie(name) {
+  document.cookie = `${name}=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/`;
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   UTIL
+   ═══════════════════════════════════════════════════════════════ */
+
+function capitalize(s) { return s ? s.charAt(0).toUpperCase() + s.slice(1) : ""; }
+</script>
+</body>
+</html>

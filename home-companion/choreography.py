@@ -123,9 +123,10 @@ YMCA_CHOREOGRAPHY = [
 
 YMCA_CONFIG = RoutineConfig(
     name="YMCA",
-    song_file="ymca.mp3",
+    song_file="ymca.m4a",
     duration=120,
     intro_lines=[
+        "Stand back! It's showtime!",
         "It's fun to stay at the Y-M-C-A! Let's do this!",
     ],
     outro_lines=[
@@ -196,9 +197,10 @@ YAKKOS_WORLD_CHOREOGRAPHY = [
 
 YAKKOS_WORLD_CONFIG = RoutineConfig(
     name="Yakko's World",
-    song_file="yakkos_world.mp3",
+    song_file="yakkos_world.m4a",
     duration=125,
     intro_lines=[
+        "Stand back! It's showtime!",
         "Hey Ari! Time to learn every country in the world!",
         "Hit it, Yakko!",
     ],
@@ -348,7 +350,9 @@ class ChoreographyEngine:
                 await asyncio.sleep(0.5)
 
             for line in config.intro_lines:
+                logger.info(f"Speaking intro line: '{line}'")
                 await self.speak(line)
+                logger.info(f"Intro line done: '{line}'")
                 await asyncio.sleep(1.5)
 
             # ── Song + Choreography (concurrent) ──
@@ -357,7 +361,8 @@ class ChoreographyEngine:
                 song_path = self.media_player.get_song_path(config.song_file)
                 if song_path:
                     song_started = await self.media_player.play(
-                        config.song_file, duration=config.duration
+                        config.song_file, duration=config.duration,
+                        method="local"
                     )
                 else:
                     logger.warning(

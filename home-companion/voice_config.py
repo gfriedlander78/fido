@@ -55,16 +55,25 @@ MAX_RECORD_SECONDS = 10      # Maximum time to record a single command
 SILENCE_THRESHOLD_SECONDS = 1.5  # Duration of silence to end recording
 SILENCE_CHECK_INTERVAL = 0.1  # How often to check for silence (in seconds)
 
-# Energy threshold: used to detect when someone is speaking
-# Frames with low energy are considered silence
-ENERGY_THRESHOLD = 300       # Adjust based on mic sensitivity and environment
+# Energy threshold: minimum floor for speech detection
+# The actual threshold is dynamically calibrated from background noise,
+# but will never go below this value. Raise if bot triggers on ambient noise.
+ENERGY_THRESHOLD = 500       # Minimum energy to consider as speech (lowered for Go2 mic)
                              # Higher = less sensitive to quiet speech
+
+# Number of audio frames to use for background noise calibration
+# At ~50 frames/sec from WebRTC, 50 frames = ~1 second of calibration
+ENERGY_CALIBRATION_FRAMES = 50
 
 
 # ── Wake Word Detection ────────────────────────────────────────────────────────
 # The system listens for "fido" or "hey fido" to activate
 
-WAKE_WORDS = ["fido", "hey fido"]  # Words to trigger voice mode
+WAKE_WORDS = [
+    "hey",          # Primary wake word - simple, always recognized by Whisper
+    "hey fido",     # Full form still works
+    "fido",         # Legacy, in case Whisper prompt hint fixes it
+]
 WAKE_WORD_CONFIDENCE = 0.5         # Confidence threshold for wake word matching (0.0-1.0)
 
 
@@ -91,8 +100,8 @@ DOG_MAX_RESPONSE_LENGTH = 200  # Characters - keep responses concise for TTS
 # Enable debug output and audio file saving for troubleshooting
 
 DEBUG_MODE = os.getenv("DEBUG_MODE", "false").lower() == "true"
-LOG_AUDIO_LEVELS = False           # Print audio energy levels during recording
-SAVE_AUDIO_FILES = False           # Save raw audio to disk (for debugging)
+LOG_AUDIO_LEVELS = True            # Print audio energy levels during recording
+SAVE_AUDIO_FILES = True            # Save raw audio to disk (for debugging)
 AUDIO_FILES_DIR = "./voice_audio_debug"  # Where to save audio files
 
 

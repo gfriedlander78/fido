@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """
 Fido Home Companion - Voice Bot Main Entry Point (Go2 WebRTC Edition)
 
@@ -52,6 +53,7 @@ from voice_config import (
 )
 from voice_module import (
     connect_to_go2,
+    ensure_connection,
     record_command,
     transcribe_audio,
     text_to_speech,
@@ -118,6 +120,12 @@ class FidoVoiceBot:
         try:
             tts_audio = await text_to_speech(text)
             if tts_audio and self.go2_connection:
+                # Reconnect if needed (connection may have dropped)
+                self.go2_connection = await ensure_connection(self.go2_connection)
+                # Keep media player's connection in sync so song playback
+                # doesn't use a stale/dead reference
+                if self.media_player:
+                    self.media_player.update_connection(self.go2_connection)
                 await play_audio_on_go2(self.go2_connection, tts_audio)
         except Exception as e:
             logger.error(f"Speak failed: {e}")
@@ -214,6 +222,10 @@ class FidoVoiceBot:
             sport_id: The sport command API ID (e.g. 1009 for sit)
         """
         try:
+            # Reconnect if needed
+            self.go2_connection = await ensure_connection(self.go2_connection)
+            if self.media_player:
+                self.media_player.update_connection(self.go2_connection)
             logger.info(f"Executing sport command: {sport_id}")
             pub_sub = self.go2_connection.datachannel.pub_sub
 
@@ -314,11 +326,21 @@ class FidoVoiceBot:
 
             logger.info(f"Response: '{response_text}'")
 
+            # If a performance just started (sport_id == -1), don't play
+            # TTS here. The choreography engine owns the WebRTC
+            # connection now and will handle all audio itself.
+            if sport_id == -1:
+                logger.info("Performance launched, skipping TTS (choreography owns audio)")
+                return True
+
             # Generate TTS audio
             tts_audio = await text_to_speech(response_text)
             if not tts_audio:
                 logger.warning("TTS generation failed")
                 return False
+
+            # Reconnect if the WebRTC connection dropped during API calls
+            self.go2_connection = await ensure_connection(self.go2_connection)
 
             # Play audio on Go2 speaker
             await asyncio.sleep(0.5)  # Brief pause before speaking
@@ -369,8 +391,25 @@ class FidoVoiceBot:
 
         while self.running:
             try:
+                # If a choreographed performance is running, don't listen.
+                # The Go2 can't record from its mic and play audio at the
+                # same time over WebRTC, so we yield the connection to the
+                # performance and check back every second.
+                if self.choreography_engine and self.choreography_engine.is_performing:
+                    logger.info("Performance in progress, pausing listener...")
+                    while (self.choreography_engine.is_performing and self.running):
+                        await asyncio.sleep(1)
+                    logger.info("Performance finished, resuming listener")
+                    # Give the Go2 a moment to settle after the performance
+                    await asyncio.sleep(2)
+
                 iteration += 1
                 logger.info(f"\n--- Listening Cycle {iteration} ---")
+
+                # Make sure WebRTC connection is still alive before recording
+                self.go2_connection = await ensure_connection(self.go2_connection)
+                if self.media_player:
+                    self.media_player.update_connection(self.go2_connection)
 
                 # Record audio from Go2 microphone
                 # Waits for speech, then records until silence (or 15s timeout)

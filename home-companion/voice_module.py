@@ -26,13 +26,15 @@ import io
 import json
 import logging
 import numpy as np
+import os
+import subprocess
 import time
 import wave
 from typing import Optional, Callable, Tuple
 
 from openai import OpenAI
-from go2_webrtc_driver.webrtc_driver import Go2WebRTCConnection, WebRTCConnectionMethod
-from go2_webrtc_driver.webrtc_audiohub import WebRTCAudioHub
+from unitree_webrtc_connect import UnitreeWebRTCConnection, WebRTCConnectionMethod
+from unitree_webrtc_connect.webrtc_audiohub import WebRTCAudioHub
 
 # Import configuration
 from voice_config import (
@@ -46,6 +48,7 @@ from voice_config import (
     SILENCE_THRESHOLD_SECONDS,
     SILENCE_CHECK_INTERVAL,
     ENERGY_THRESHOLD,
+    ENERGY_CALIBRATION_FRAMES,
     OPENAI_API_KEY,
     OPENAI_MODEL_STT,
     OPENAI_MODEL_TTS,
@@ -79,13 +82,14 @@ class AudioRecorderState:
         self.silence_duration = 0.0
         self.lock = asyncio.Lock()
         self.stream_ended = asyncio.Event()
+        self.active = True  # Set to False when this cycle is done
 
 
 # ────────────────────────────────────────────────────────────────────────────────
 # Go2 Connection Management
 # ────────────────────────────────────────────────────────────────────────────────
 
-async def connect_to_go2() -> Go2WebRTCConnection:
+async def connect_to_go2() -> UnitreeWebRTCConnection:
     """
     Establish WebRTC connection to the Go2 robot's main board.
 
@@ -93,7 +97,7 @@ async def connect_to_go2() -> Go2WebRTCConnection:
     NOT on the Jetson. We connect via LocalSTA (local network connection).
 
     Returns:
-        Go2WebRTCConnection: Connected WebRTC connection object
+        UnitreeWebRTCConnection: Connected WebRTC connection object
 
     Raises:
         Exception: If connection fails
@@ -102,8 +106,8 @@ async def connect_to_go2() -> Go2WebRTCConnection:
         logger.info(f"Connecting to Go2 at {GO2_IP} via {GO2_CONNECTION_METHOD}...")
 
         # Create connection using LocalSTA method
-        conn = Go2WebRTCConnection(
-            method=WebRTCConnectionMethod.LocalSTA,
+        conn = UnitreeWebRTCConnection(
+            connectionMethod=WebRTCConnectionMethod.LocalSTA,
             ip=GO2_IP
         )
 
@@ -116,6 +120,59 @@ async def connect_to_go2() -> Go2WebRTCConnection:
     except Exception as e:
         logger.error(f"Failed to connect to Go2: {e}")
         raise
+
+
+def is_connection_alive(conn: UnitreeWebRTCConnection) -> bool:
+    """
+    Check if the WebRTC data channel is still open.
+
+    The Go2 can drop the WebRTC connection during long pauses (e.g. while
+    waiting for OpenAI API responses). This lets us detect that and reconnect.
+    """
+    try:
+        dc = conn.datachannel
+        if dc is None:
+            return False
+        # The pub_sub object holds the actual aiortc RTCDataChannel as .channel
+        if hasattr(dc, 'pub_sub') and dc.pub_sub is not None:
+            ch = getattr(dc.pub_sub, 'channel', None)
+            if ch is not None:
+                alive = ch.readyState == "open"
+                if not alive:
+                    logger.warning(f"Data channel state: {ch.readyState}")
+                return alive
+        # Also check the data_channel_opened flag set during validation
+        if hasattr(dc, 'data_channel_opened'):
+            return dc.data_channel_opened
+        # If we can't determine state, assume alive (will fail on use anyway)
+        return True
+    except Exception as e:
+        logger.warning(f"Error checking connection state: {e}")
+        return False
+
+
+async def ensure_connection(conn: UnitreeWebRTCConnection) -> UnitreeWebRTCConnection:
+    """
+    Check if the WebRTC connection is still alive; reconnect if not.
+
+    The Go2 only supports ONE WebRTC session at a time, so we create a
+    fresh connection. The old one is already dead anyway.
+
+    Returns:
+        The existing connection if still alive, or a new one.
+    """
+    if is_connection_alive(conn):
+        return conn
+
+    logger.warning("WebRTC connection dropped, reconnecting...")
+    # Small delay to let the Go2 clean up the old session
+    await asyncio.sleep(1.0)
+
+    new_conn = await connect_to_go2()
+    # Give the new connection a moment to stabilize
+    await asyncio.sleep(0.5)
+    logger.info("✓ Reconnected to Go2")
+    return new_conn
 
 
 # ────────────────────────────────────────────────────────────────────────────────
@@ -145,7 +202,7 @@ def _calculate_frame_energy(frame_data: np.ndarray) -> float:
 
 
 async def record_command(
-    conn: Go2WebRTCConnection,
+    conn: UnitreeWebRTCConnection,
     timeout_seconds: int = 30,
     on_recording_started: Optional[Callable[[], None]] = None,
 ) -> Optional[bytes]:
@@ -154,12 +211,13 @@ async def record_command(
 
     Process:
     1. Enable the Go2's microphone via WebRTC
-    2. Wait for user to start speaking
-    3. Record until silence is detected
-    4. Downsample from 48kHz stereo to 16kHz mono for Whisper API
+    2. Calibrate background noise level over first few frames
+    3. Wait for user to start speaking (energy well above background)
+    4. Record until silence is detected (energy drops back to background)
+    5. Downsample from 48kHz stereo to 16kHz mono for Whisper API
 
     Args:
-        conn: Connected Go2WebRTCConnection object
+        conn: Connected UnitreeWebRTCConnection object
         timeout_seconds: Max time to wait for user input (default: 30)
         on_recording_started: Optional callback when recording begins
 
@@ -171,48 +229,87 @@ async def record_command(
     try:
         # Enable the Go2's microphone
         conn.audio.switchAudioChannel(True)
-        logger.info("✓ Go2 microphone enabled (48kHz stereo)")
+        logger.info("Go2 microphone enabled (48kHz stereo)")
 
         state = AudioRecorderState()
+        state.calibrating = True
+        state.calibration_energies = []
+        state.dynamic_threshold = ENERGY_THRESHOLD  # fallback
+        state.frames_received = 0
+        state.speech_frame_count = 0  # consecutive speech frames needed
         start_time = time.time()
 
         async def audio_frame_handler(frame):
             """Handle incoming audio frames from Go2 mic"""
             nonlocal start_time
 
+            # Stop processing once we've detected end of speech or this cycle is done
+            if state.stream_ended.is_set() or not state.active:
+                return
+
             try:
                 # Convert frame to numpy array (16-bit PCM)
-                # Go2 provides 48kHz stereo
                 audio_data = np.frombuffer(frame.to_ndarray(), dtype=np.int16)
+                energy = _calculate_frame_energy(audio_data)
+                state.frames_received += 1
 
                 async with state.lock:
+                    # Phase 1: Calibration (measure background noise)
+                    if state.calibrating:
+                        state.calibration_energies.append(energy)
+                        if LOG_AUDIO_LEVELS:
+                            logger.debug(f"Calibration frame {state.frames_received}: energy={energy:.0f}")
+
+                        if len(state.calibration_energies) >= ENERGY_CALIBRATION_FRAMES:
+                            # Calculate dynamic threshold from background noise
+                            avg_noise = np.mean(state.calibration_energies)
+                            max_noise = np.max(state.calibration_energies)
+                            # Threshold = 3x average background, minimum of configured value
+                            # Cap at 3000 to prevent fan noise from pushing
+                            # the threshold too high for speech to break through
+                            state.dynamic_threshold = min(3000, max(
+                                max_noise * 2.5,
+                                avg_noise * 3.0,
+                                ENERGY_THRESHOLD
+                            ))
+                            state.calibrating = False
+                            logger.info(
+                                f"Noise calibrated: avg={avg_noise:.0f}, "
+                                f"max={max_noise:.0f}, "
+                                f"speech threshold={state.dynamic_threshold:.0f}"
+                            )
+                            logger.info("Listening for speech...")
+                        return  # Don't record calibration frames
+
+                    # Phase 2: Waiting for speech / Recording
+                    if LOG_AUDIO_LEVELS and state.frames_received % 10 == 0:
+                        logger.debug(f"Energy: {energy:.0f} (threshold: {state.dynamic_threshold:.0f})")
+
+                    # Detect speech onset (require 3 consecutive loud frames)
+                    if not state.recording:
+                        if energy > state.dynamic_threshold:
+                            state.speech_frame_count += 1
+                            if state.speech_frame_count >= 3:
+                                state.recording = True
+                                logger.info(f"Speech detected (energy {energy:.0f} > {state.dynamic_threshold:.0f})")
+                                if on_recording_started:
+                                    on_recording_started()
+                        else:
+                            state.speech_frame_count = 0
+                        return  # Don't save pre-speech frames
+
+                    # Phase 3: Recording speech
                     state.audio_frames.append(audio_data)
 
-                    # Calculate energy of this frame
-                    energy = _calculate_frame_energy(audio_data)
+                    if energy > state.dynamic_threshold:
+                        state.silence_duration = 0.0
+                    else:
+                        frame_duration = len(audio_data) / (GO2_MIC_SAMPLE_RATE * GO2_MIC_CHANNELS)
+                        state.silence_duration += frame_duration
 
-                    if LOG_AUDIO_LEVELS:
-                        logger.debug(f"Frame energy: {energy:.0f}")
-
-                    # Check for speech onset
-                    if not state.recording and energy > ENERGY_THRESHOLD:
-                        state.recording = True
-                        logger.info("🎤 Speech detected, recording...")
-                        if on_recording_started:
-                            on_recording_started()
-
-                    # Track silence duration
-                    if state.recording:
-                        if energy > ENERGY_THRESHOLD:
-                            state.silence_duration = 0.0  # Reset silence counter
-                        else:
-                            # Silence detected
-                            frame_duration = len(audio_data) / (GO2_MIC_SAMPLE_RATE * GO2_MIC_CHANNELS)
-                            state.silence_duration += frame_duration
-
-                            if state.silence_duration >= SILENCE_THRESHOLD_SECONDS:
-                                logger.info("✓ End of speech detected")
-                                state.stream_ended.set()
+                        if state.silence_duration >= SILENCE_THRESHOLD_SECONDS:
+                            logger.info("End of speech detected (silence)")
+                            state.stream_ended.set()
 
             except Exception as e:
                 logger.error(f"Error in audio frame handler: {e}")
@@ -227,33 +324,39 @@ async def record_command(
                 timeout=timeout_seconds
             )
         except asyncio.TimeoutError:
-            logger.warning(f"Recording timeout after {timeout_seconds} seconds")
+            if not state.recording:
+                logger.info(f"No speech detected in {timeout_seconds} seconds")
+                state.active = False
+                conn.audio.switchAudioChannel(False)
+                return None
+            else:
+                logger.warning(f"Recording timeout after {timeout_seconds} seconds")
+
+        # Deactivate this callback so it stops processing frames
+        state.active = False
 
         # Disable the microphone
         conn.audio.switchAudioChannel(False)
-        logger.info("✓ Go2 microphone disabled")
+        logger.info("Go2 microphone disabled")
 
         if not state.audio_frames:
-            logger.warning("No audio recorded")
+            logger.info("No speech audio captured")
             return None
 
         # Combine all frames into single audio data
         audio_data = np.concatenate(state.audio_frames)
-        logger.info(f"Recorded {len(audio_data)} samples from Go2 mic")
+        total_seconds = len(audio_data) / (GO2_MIC_SAMPLE_RATE * GO2_MIC_CHANNELS)
+        logger.info(f"Recorded {total_seconds:.1f}s of speech ({len(audio_data)} samples)")
+
+        # Skip very short recordings (likely noise blips)
+        if total_seconds < 0.5:
+            logger.info("Recording too short (< 0.5s), ignoring")
+            return None
 
         # Downsample and convert to mono for Whisper API
-        # Go2 provides: 48kHz stereo (2 channels)
-        # Whisper needs: 16kHz mono (1 channel)
-
-        # Reshape to (num_frames, channels)
         num_frames = len(audio_data) // GO2_MIC_CHANNELS
         audio_data_stereo = audio_data[:num_frames * GO2_MIC_CHANNELS].reshape(-1, GO2_MIC_CHANNELS)
-
-        # Convert stereo to mono by averaging channels
         audio_mono = np.mean(audio_data_stereo, axis=1).astype(np.int16)
-
-        # Downsample from 48kHz to 16kHz
-        # Keep every 3rd sample (48000 / 16000 = 3)
         audio_downsampled = audio_mono[::3]
 
         logger.info(f"Downsampled to {len(audio_downsampled)} samples at 16kHz mono")
@@ -262,7 +365,7 @@ async def record_command(
         wav_buffer = io.BytesIO()
         with wave.open(wav_buffer, 'wb') as wav_file:
             wav_file.setnchannels(WHISPER_CHANNELS)
-            wav_file.setsampwidth(2)  # 16-bit = 2 bytes
+            wav_file.setsampwidth(2)
             wav_file.setframerate(WHISPER_SAMPLE_RATE)
             wav_file.writeframes(audio_downsampled.tobytes())
 
@@ -282,7 +385,7 @@ async def record_command(
 
     except Exception as e:
         logger.error(f"Error during recording: {e}")
-        conn.audio.switchAudioChannel(False)  # Disable mic on error
+        conn.audio.switchAudioChannel(False)
         raise
 
 
@@ -308,10 +411,13 @@ async def transcribe_audio(audio_bytes: bytes) -> Optional[str]:
         audio_file.name = "command.wav"
 
         # Call Whisper API
+        # The prompt parameter biases Whisper toward expected vocabulary.
+        # Without it, "Fido" gets misheard as "Torito", "All right-o", etc.
         transcript = openai_client.audio.transcriptions.create(
             model=OPENAI_MODEL_STT,
             file=audio_file,
-            language="en"
+            language="en",
+            prompt=f"The wake word is {DOG_NAME}. {DOG_NAME}, do a trick. Hey {DOG_NAME}, tell me about Japan."
         )
 
         text = transcript.text.strip()
@@ -344,17 +450,18 @@ async def text_to_speech(text: str) -> Optional[bytes]:
     try:
         logger.info(f"Generating TTS audio for: '{text[:100]}...'")
 
-        # Call TTS API
+        # Call TTS API - explicitly request MP3 format
         speech = openai_client.audio.speech.create(
             model=OPENAI_MODEL_TTS,
             voice=OPENAI_VOICE,
             input=text,
-            speed=OPENAI_TTS_SPEED
+            speed=OPENAI_TTS_SPEED,
+            response_format="mp3"
         )
 
         # The response content is MP3 audio
         audio_bytes = speech.content
-        logger.info(f"✓ Generated {len(audio_bytes)} bytes of TTS audio (MP3)")
+        logger.info(f"✓ Generated {len(audio_bytes)} bytes of TTS audio (MP3, first bytes: {audio_bytes[:4].hex()})")
 
         # Optionally save to disk for debugging
         if SAVE_AUDIO_FILES:
@@ -377,7 +484,7 @@ async def text_to_speech(text: str) -> Optional[bytes]:
 # ────────────────────────────────────────────────────────────────────────────────
 
 async def play_audio_on_go2(
-    conn: Go2WebRTCConnection,
+    conn: UnitreeWebRTCConnection,
     audio_bytes: bytes,
     filename_hint: str = "fido_response"
 ) -> bool:
@@ -393,7 +500,7 @@ async def play_audio_on_go2(
     Note: The Go2 AudioHub requires WAV format. TTS audio (MP3) is converted.
 
     Args:
-        conn: Connected Go2WebRTCConnection object
+        conn: Connected UnitreeWebRTCConnection object
         audio_bytes: Audio data (MP3 or WAV)
         filename_hint: Filename hint for the audio (used in Go2 AudioHub)
 
@@ -403,25 +510,82 @@ async def play_audio_on_go2(
     try:
         logger.info(f"Playing {len(audio_bytes)} bytes on Go2 speaker...")
 
-        # Create temporary file for audio
+        # Create temporary file for audio with a UNIQUE name each time.
+        # The Go2 AudioHub uses the filename (without extension) as the CUSTOM_NAME.
+        # If we reuse the same name, the upload fails with "custom name not unique"
+        # and the code ends up playing stale audio from a previous upload.
         import tempfile
+        import time as _time
         temp_dir = tempfile.gettempdir()
 
-        # Determine file format
-        is_mp3 = audio_bytes[:3] == b'ID3' or audio_bytes[:2] == b'\xFF\xFB'
-        file_ext = ".mp3" if is_mp3 else ".wav"
-        temp_path = f"{temp_dir}/{filename_hint}{file_ext}"
+        unique_name = f"{filename_hint}_{int(_time.time() * 1000)}"
 
-        # Save audio to temporary file
-        with open(temp_path, 'wb') as f:
-            f.write(audio_bytes)
+        # The Go2 AudioHub needs real PCM WAV files.
+        # OpenAI TTS returns MP3, so we convert with ffmpeg.
+        is_mp3 = (audio_bytes[:3] == b'ID3' or
+                  audio_bytes[:2] == b'\xff\xfb' or
+                  audio_bytes[:2] == b'\xff\xf3' or
+                  audio_bytes[:2] == b'\xff\xf2')
+        is_ogg = audio_bytes[:4] == b'OggS'
+        needs_conversion = is_mp3 or is_ogg or not (audio_bytes[:4] == b'RIFF')
+
+        temp_path = f"{temp_dir}/{unique_name}.wav"
+
+        if needs_conversion:
+            # Save the raw audio to a temp file first
+            src_ext = ".mp3" if is_mp3 else (".ogg" if is_ogg else ".bin")
+            src_path = f"{temp_dir}/{unique_name}_src{src_ext}"
+            with open(src_path, 'wb') as f:
+                f.write(audio_bytes)
+            logger.info(f"Converting {src_ext} to WAV via ffmpeg...")
+
+            try:
+                result = subprocess.run(
+                    ['ffmpeg', '-y', '-i', src_path,
+                     '-ar', '44100', '-ac', '1', '-sample_fmt', 's16',
+                     temp_path],
+                    capture_output=True, text=True, timeout=10
+                )
+                if result.returncode != 0:
+                    logger.error(f"ffmpeg conversion failed: {result.stderr}")
+                    return False
+                logger.info(f"✓ Converted to WAV: {os.path.getsize(temp_path)} bytes")
+            except FileNotFoundError:
+                logger.error("ffmpeg not found! Cannot convert audio for Go2 speaker.")
+                return False
+            finally:
+                try:
+                    os.remove(src_path)
+                except:
+                    pass
+        else:
+            # Already WAV, save directly
+            with open(temp_path, 'wb') as f:
+                f.write(audio_bytes)
+
         logger.info(f"Saved audio to temporary file: {temp_path}")
 
         # Create AudioHub instance
         audio_hub = WebRTCAudioHub(conn, logger)
 
+        # Before uploading, clean up any old fido_response entries from AudioHub
+        # to avoid accumulating stale files on the Go2
+        try:
+            old_response = await audio_hub.get_audio_list()
+            if old_response and isinstance(old_response, dict):
+                old_data_str = old_response.get('data', {}).get('data', '{}')
+                old_audio_list = json.loads(old_data_str).get('audio_list', [])
+                for old_audio in old_audio_list:
+                    old_name = old_audio.get('CUSTOM_NAME', '')
+                    if old_name.startswith(filename_hint):
+                        old_uuid = old_audio['UNIQUE_ID']
+                        logger.info(f"Deleting old audio entry: {old_name} ({old_uuid})")
+                        await audio_hub.delete_record(old_uuid)
+        except Exception as e:
+            logger.warning(f"Could not clean up old audio entries: {e}")
+
         # Upload the audio file
-        logger.info("Uploading audio to Go2 AudioHub...")
+        logger.info(f"Uploading audio to Go2 AudioHub as '{unique_name}'...")
         await audio_hub.upload_audio_file(temp_path)
         logger.info("✓ Audio uploaded successfully")
 
@@ -433,10 +597,9 @@ async def play_audio_on_go2(
                 data_str = response.get('data', {}).get('data', '{}')
                 audio_list = json.loads(data_str).get('audio_list', [])
 
-                # Find the file we just uploaded by matching the custom name
-                custom_name = filename_hint
+                # Find the file we just uploaded by matching the unique name
                 matching_audio = next(
-                    (audio for audio in audio_list if audio.get('CUSTOM_NAME') == custom_name),
+                    (audio for audio in audio_list if audio.get('CUSTOM_NAME') == unique_name),
                     None
                 )
 
@@ -450,7 +613,6 @@ async def play_audio_on_go2(
                     logger.info("✓ Audio playback started")
 
                     # Clean up temporary file
-                    import os
                     try:
                         os.remove(temp_path)
                     except:
@@ -458,7 +620,10 @@ async def play_audio_on_go2(
 
                     return True
                 else:
-                    logger.warning(f"Could not find uploaded audio file: {custom_name}")
+                    logger.warning(f"Could not find uploaded audio file: {unique_name}")
+                    # Log what IS in the audio list for debugging
+                    for audio in audio_list:
+                        logger.warning(f"  AudioHub entry: {audio.get('CUSTOM_NAME')} -> {audio.get('UNIQUE_ID')}")
                     return False
 
             except Exception as e:
@@ -478,7 +643,7 @@ async def play_audio_on_go2(
 # ────────────────────────────────────────────────────────────────────────────────
 
 async def voice_command_flow(
-    conn: Go2WebRTCConnection,
+    conn: UnitreeWebRTCConnection,
     command_handler: Callable[[str], str]
 ) -> Optional[str]:
     """
@@ -490,7 +655,7 @@ async def voice_command_flow(
     5. Play audio on Go2 speaker
 
     Args:
-        conn: Connected Go2WebRTCConnection object
+        conn: Connected UnitreeWebRTCConnection object
         command_handler: Function to process transcribed text and return response
 
     Returns:

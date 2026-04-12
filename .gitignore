@@ -23,5 +23,14 @@ Thumbs.db
 .vscode/
 .idea/
 
-# Audio assets (too large for git)
+# Audio assets (purchased, too large for git)
 *.mp3
+*.m4a
+*.wav
+*.ogg
+
+# Word temp files
+~$*
+
+# Local preview copies (duplicate of home-companion/static/index.html)
+Fido PWA Preview.html

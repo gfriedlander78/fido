@@ -5,7 +5,8 @@
 #
 # Usage (from WSL2, inside the repo root):
 #   chmod +x deploy_to_jetson.sh
-#   ./deploy_to_jetson.sh
+#   ./deploy_to_jetson.sh           # deploy everything
+#   ./deploy_to_jetson.sh --quick   # skip pip install (just sync files)
 #
 # Prerequisites:
 #   - Ethernet cable connected to the Go2
@@ -20,6 +21,11 @@ JETSON_IP="192.168.123.18"
 JETSON_USER="unitree"
 JETSON_PASS="123"
 REMOTE_DIR="/home/unitree/fido"
+
+QUICK_MODE=false
+if [ "$1" = "--quick" ]; then
+    QUICK_MODE=true
+fi
 
 # --- Colors for output ---
 GREEN='\033[0;32m'
@@ -44,33 +50,28 @@ if ! command -v sshpass &> /dev/null; then
     sudo apt update && sudo apt install -y sshpass
 fi
 
-# Skip ping check (WSL2 can't ping 192.168.123.x due to Hyper-V networking,
-# but rsync/ssh still work fine through the Windows network stack)
-echo "Connecting to Jetson at $JETSON_IP (skipping ping, using SSH test instead)..."
-
 # SSH shorthand
 SSH_CMD="sshpass -p $JETSON_PASS ssh -o StrictHostKeyChecking=no $JETSON_USER@$JETSON_IP"
-SCP_CMD="sshpass -p $JETSON_PASS scp -o StrictHostKeyChecking=no"
 RSYNC_PASS="sshpass -p $JETSON_PASS"
 
 # Test SSH connection
-echo "Testing SSH connection..."
+echo "Testing SSH connection to Jetson at $JETSON_IP..."
 if $SSH_CMD "echo 'SSH OK'" &> /dev/null; then
     info "SSH connection successful"
 else
-    fail "SSH connection failed. Check credentials (unitree / 123)."
+    fail "SSH connection failed. Is the Go2 powered on? Check ethernet IP is 192.168.123.100."
 fi
 
-# --- Step 1: Create remote directory ---
+# --- Step 1: Create remote directories ---
 echo ""
-echo "--- Step 1: Setting up remote directory ---"
-$SSH_CMD "mkdir -p $REMOTE_DIR"
-info "Created $REMOTE_DIR on Jetson"
+echo "--- Step 1: Setting up remote directories ---"
+$SSH_CMD "mkdir -p $REMOTE_DIR/media $REMOTE_DIR/home-companion/static"
+info "Created directories on Jetson"
 
-# --- Step 2: Sync the repo (excluding virtualenv, pycache, git) ---
+# --- Step 2: Sync the repo ---
 echo ""
 echo "--- Step 2: Syncing repo files to Jetson ---"
-echo "This may take a minute for the first sync (audio files are large)..."
+echo "First sync may be slow (audio files). Subsequent syncs are fast (rsync delta)."
 
 $RSYNC_PASS rsync -avz --progress \
     -e "ssh -o StrictHostKeyChecking=no" \
@@ -82,18 +83,26 @@ $RSYNC_PASS rsync -avz --progress \
     --exclude='.git/' \
     --exclude='.DS_Store' \
     --exclude='Thumbs.db' \
+    --exclude='~$*' \
+    --exclude='*.docx' \
+    --exclude='*.pdf' \
+    --exclude='*.html' \
+    --exclude='docs/' \
     ./ "$JETSON_USER@$JETSON_IP:$REMOTE_DIR/"
 
 info "All files synced to $REMOTE_DIR"
 
-# --- Step 3: Set up Python virtual environment and install dependencies ---
+# --- Step 3: Python environment & dependencies ---
 echo ""
-echo "--- Step 3: Setting up Python environment on Jetson ---"
+if [ "$QUICK_MODE" = true ]; then
+    echo "--- Step 3: SKIPPED (--quick mode) ---"
+else
+    echo "--- Step 3: Setting up Python environment on Jetson ---"
 
-$SSH_CMD << 'REMOTE_SCRIPT'
+    $SSH_CMD << 'REMOTE_SCRIPT'
 cd /home/unitree/fido
 
-# Check Python version
+# Find Python
 PYTHON_CMD=""
 if command -v python3 &> /dev/null; then
     PYTHON_CMD="python3"
@@ -106,7 +115,7 @@ fi
 
 echo "Using $PYTHON_CMD (version: $($PYTHON_CMD --version 2>&1))"
 
-# Create virtualenv if it doesn't exist
+# Create virtualenv if missing
 if [ ! -d "venv" ]; then
     echo "Creating virtual environment..."
     $PYTHON_CMD -m venv venv || {
@@ -116,16 +125,30 @@ if [ ! -d "venv" ]; then
     }
 fi
 
-# Activate and install requirements
 source venv/bin/activate
-echo "Installing Python dependencies..."
+pip install --upgrade pip
 
+# Install home-companion requirements
+if [ -f "home-companion/requirements.txt" ]; then
+    echo "Installing home-companion dependencies..."
+    pip install -r home-companion/requirements.txt
+    echo "[OK] Home companion dependencies installed"
+fi
+
+# Also install office-companion requirements if present
 if [ -f "office-companion/requirements.txt" ]; then
-    pip install --upgrade pip
+    echo "Installing office-companion dependencies..."
     pip install -r office-companion/requirements.txt
     echo "[OK] Office companion dependencies installed"
+fi
+
+# Check for go2_webrtc_connect
+if python -c "import go2_webrtc_connect" 2>/dev/null; then
+    echo "[OK] go2_webrtc_connect SDK is installed"
 else
-    echo "[!!] No requirements.txt found in office-companion/"
+    echo "[!!] go2_webrtc_connect SDK NOT installed."
+    echo "     To install: cd /home/unitree && git clone https://github.com/legion1581/go2_webrtc_connect.git"
+    echo "     Then: cd go2_webrtc_connect && pip install -e ."
 fi
 
 echo ""
@@ -133,7 +156,8 @@ echo "[OK] Python environment ready"
 deactivate
 REMOTE_SCRIPT
 
-info "Python environment configured on Jetson"
+    info "Python environment configured on Jetson"
+fi
 
 # --- Step 4: Verify deployment ---
 echo ""
@@ -142,23 +166,20 @@ echo "--- Step 4: Verifying deployment ---"
 $SSH_CMD << 'VERIFY_SCRIPT'
 cd /home/unitree/fido
 echo ""
-echo "Files deployed to Jetson:"
-echo "-------------------------"
-find . -maxdepth 3 -not -path './venv/*' -not -path './__pycache__/*' -not -name '*.pyc' | sort | head -60
+echo "Project structure on Jetson:"
+echo "----------------------------"
 echo ""
-echo "Disk usage:"
+echo "home-companion/:"
+ls -la home-companion/ 2>/dev/null | grep -v __pycache__ | tail -20
+echo ""
+echo "home-companion/static/:"
+ls -la home-companion/static/ 2>/dev/null
+echo ""
+echo "media/:"
+ls -lh media/ 2>/dev/null
+echo ""
+echo "Disk usage (excluding venv):"
 du -sh . --exclude=venv 2>/dev/null || du -sh .
-echo ""
-
-# Check if .env exists for office-companion
-if [ -f "office-companion/.env" ]; then
-    echo "[OK] .env file present in office-companion/"
-else
-    echo "[!!] No .env file in office-companion/ -- you'll need to create one before running the bot"
-    echo "     Copy .env.example and fill in your API keys:"
-    echo "     cp office-companion/.env.example office-companion/.env"
-    echo "     nano office-companion/.env"
-fi
 VERIFY_SCRIPT
 
 # --- Done ---
@@ -167,13 +188,16 @@ echo "========================================="
 echo "  Deployment complete!"
 echo "========================================="
 echo ""
-echo "To SSH into the Jetson and run the bot:"
+echo "To start the Fido PWA web server:"
 echo ""
 echo "  sshpass -p 123 ssh unitree@$JETSON_IP"
-echo "  cd fido/office-companion"
-echo "  source ../venv/bin/activate"
-echo "  python bot.py"
+echo "  cd fido"
+echo "  source venv/bin/activate"
+echo "  cd home-companion"
+echo "  python web_server.py"
 echo ""
-echo "To re-deploy after code changes, just run this script again."
-echo "rsync only transfers changed files, so it'll be fast."
+echo "Then open http://192.168.123.18:8080 on any phone/tablet on the network."
+echo ""
+echo "Quick deploy (skip pip install):"
+echo "  ./deploy_to_jetson.sh --quick"
 echo ""

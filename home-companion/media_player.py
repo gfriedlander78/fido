@@ -48,6 +48,14 @@ class MediaPlayer:
         self._playing = False
         self._play_lock = threading.Lock()
 
+    def update_connection(self, new_connection):
+        """Update the Go2 WebRTC connection reference.
+
+        Call this after reconnecting so the media player uses the
+        fresh connection instead of a stale/dead one.
+        """
+        self.go2_connection = new_connection
+
     @property
     def is_playing(self) -> bool:
         return self._playing
@@ -105,7 +113,11 @@ class MediaPlayer:
             return await self.play_local(file_path, duration)
 
         try:
-            from voice_module import play_audio_on_go2
+            from voice_module import play_audio_on_go2, ensure_connection
+
+            # Make sure the WebRTC connection is still alive (it may have
+            # dropped during TTS/API calls earlier in the performance)
+            self.go2_connection = await ensure_connection(self.go2_connection)
 
             # Read the file
             with open(file_path, "rb") as f:
@@ -131,10 +143,9 @@ class MediaPlayer:
 
     async def play_local(self, file_path: str, duration: int = None) -> bool:
         """
-        Play an audio file using mpv on the Jetson's local audio output.
+        Play an audio file locally on the Jetson.
 
-        This is the fallback method, and also used for long songs where
-        AudioHub upload might be impractical.
+        Tries ffplay first (most reliable), falls back to mpv, then gst-play.
 
         Args:
             file_path: Full path to the audio file
@@ -148,15 +159,34 @@ class MediaPlayer:
                 logger.warning("Already playing audio, stopping current track")
                 self.stop()
 
+        # Try ffplay first (available on Jetson)
+        try:
+            cmd = ["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet"]
+
+            if duration:
+                cmd.extend(["-t", str(duration)])
+
+            cmd.append(file_path)
+
+            logger.info(f"Playing '{Path(file_path).name}' via ffplay (duration={duration}s)")
+
+            self._current_process = subprocess.Popen(
+                cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            self._playing = True
+            return True
+
+        except FileNotFoundError:
+            logger.info("ffplay not found, trying mpv...")
+
+        # Fallback to mpv
         try:
             cmd = ["mpv", "--no-video", "--really-quiet"]
 
             if duration:
                 cmd.append(f"--end={duration}")
-                # Fade out over last 5 seconds if duration is long enough
-                if duration > 10:
-                    fade_start = duration - 5
-                    cmd.append(f"--af=afade=t=out:st={fade_start}:d=5")
 
             cmd.append(file_path)
 
@@ -171,8 +201,27 @@ class MediaPlayer:
             return True
 
         except FileNotFoundError:
-            logger.error("mpv not found. Install with: sudo apt install mpv")
+            logger.info("mpv not found, trying gst-play...")
+
+        # Fallback to gst-play
+        try:
+            cmd = ["gst-play-1.0"]
+            cmd.append(file_path)
+
+            logger.info(f"Playing '{Path(file_path).name}' via gst-play")
+
+            self._current_process = subprocess.Popen(
+                cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            self._playing = True
+            return True
+
+        except FileNotFoundError:
+            logger.error("No audio player found (tried ffplay, mpv, gst-play)")
             return False
+
         except Exception as e:
             logger.error(f"Local playback failed: {e}")
             return False

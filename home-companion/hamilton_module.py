@@ -9,8 +9,9 @@ The dog delivers a personalized intro, plays ~90 seconds of the
 opening track, performs a choreographed dance routine, and closes
 with a Hamilton-themed line.
 
-Audio: Requires hamilton.mp3 in the same directory. Purchase the
-track from Amazon Music or iTunes (~$1.29) and save it here.
+Audio: Requires hamilton.mp3 or hamilton.m4a in the media/ directory
+(../media/ relative to this file, or ~/fido/media/ on the Jetson).
+Purchase the track from Amazon Music or iTunes (~$1.29) and save it there.
 The module will play the first ~90 seconds and fade.
 
 HIDDEN: Not in /dog help or /dog tricks. Easter egg for Hannah.
@@ -23,8 +24,13 @@ import subprocess
 
 # ── Config ─────────────────────────────────────────────────────────────────
 ROBOT_CONNECTED = os.getenv("ROBOT_CONNECTED", "false").lower() == "true"
-SONG_PATH_MP3 = os.path.join(os.path.dirname(__file__), "hamilton.mp3")
-SONG_PATH_M4A = os.path.join(os.path.dirname(__file__), "hamilton.m4a")
+# Look for hamilton audio in the media/ directory (consistent with other songs)
+_MEDIA_DIR = os.environ.get(
+    "FIDO_MEDIA_DIR",
+    os.path.join(os.path.dirname(__file__), "..", "media")
+)
+SONG_PATH_MP3 = os.path.join(_MEDIA_DIR, "hamilton.mp3")
+SONG_PATH_M4A = os.path.join(_MEDIA_DIR, "hamilton.m4a")
 SONG_PATH = SONG_PATH_M4A if os.path.exists(SONG_PATH_M4A) else SONG_PATH_MP3
 PERFORMANCE_DURATION = 90  # seconds
 
