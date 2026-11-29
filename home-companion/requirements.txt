@@ -1,25 +1,26 @@
-# Fido Home Companion - Python Dependencies
-# Install with: pip install -r requirements.txt
-#
-# The web server (web_server.py) uses only stdlib, but these modules
-# are needed for the full home-companion stack running on the Jetson.
+# Fido Home Companion - Python dependencies
+# Target: Jetson Orin NX, JetPack 5.1.1, Ubuntu 20.04, **Python 3.8**.
+# Upper bounds below are the last releases that still support Python 3.8.
+# Install: pip install -r requirements.txt
 
-# ── Audio & Media ──────────────────────────────────────────────────────────────
-pydub>=0.25.1              # MP3/M4A conversion for Go2 AudioHub speaker
-numpy>=1.21.0              # Audio signal processing (resampling, energy calc)
-
-# ── Environment ────────────────────────────────────────────────────────────────
-python-dotenv>=0.19.0      # .env file loading
+# ── Control daemon ─────────────────────────────────────────────────────────────
+fastapi>=0.115,<0.125
+uvicorn>=0.30,<0.34
+pydantic>=2.7,<2.11
+websockets>=12,<14          # WebSocket support for uvicorn
 
 # ── Go2 WebRTC SDK ─────────────────────────────────────────────────────────────
-# legion1581's WebRTC control library. Now published on PyPI (formerly the
-# go2_webrtc_connect git repo). Provides UnitreeWebRTCConnection, RTC_TOPIC,
-# SPORT_CMD / SPORT_CMD_MCF and the AudioHub speaker interface.
+# legion1581's WebRTC control library. Provides UnitreeWebRTCConnection,
+# RTC_TOPIC, SPORT_CMD / SPORT_CMD_MCF and the AudioHub speaker interface.
+# Pulls pyaudio, which builds from source on aarch64:
+#   sudo apt-get install portaudio19-dev python3-dev
 unitree_webrtc_connect==2.3.0
 
-# Needs ffmpeg on the Jetson for the AudioHub speaker (MP3 -> WAV):
-#   sudo apt-get install ffmpeg
+# ── Audio & media ──────────────────────────────────────────────────────────────
+pydub>=0.25.1
+numpy>=1.21.0
+# Local playback uses ffplay/mpv:  sudo apt-get install ffmpeg
 
 # ── Voice ──────────────────────────────────────────────────────────────────────
-# The local voice loop (wake word + faster-whisper STT + Piper/Kokoro TTS) is
-# being rebuilt fully on-device; no cloud voice dependency is carried over here.
+# The local voice loop (wake word + faster-whisper + Piper/Kokoro) is a later
+# phase; the portal's push-to-talk button is wired to a placeholder endpoint.

@@ -1,0 +1,10 @@
+# Laptop dev / tests: daemon in simulation mode, no robot SDK needed.
+#   pip install -r requirements-dev.txt
+#   FIDO_SIMULATE=1 python web_server.py
+#   python -m pytest tests
+fastapi>=0.115,<0.125
+uvicorn>=0.30,<0.34
+pydantic>=2.7,<2.11
+websockets>=12,<14
+pytest>=8,<8.4
+httpx<0.29

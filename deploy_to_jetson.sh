@@ -5,21 +5,22 @@
 #
 # Usage (from WSL2, inside the repo root):
 #   chmod +x deploy_to_jetson.sh
-#   ./deploy_to_jetson.sh           # deploy everything
+#   JETSON_IP=192.168.2.207 ./deploy_to_jetson.sh           # over house WiFi
+#   ./deploy_to_jetson.sh                                    # over ethernet (192.168.123.18)
 #   ./deploy_to_jetson.sh --quick   # skip pip install (just sync files)
 #
 # Prerequisites:
-#   - Ethernet cable connected to the Go2
-#   - Your PC's ethernet set to 192.168.123.x subnet (e.g., 192.168.123.100)
-#   - sshpass installed:  sudo apt install sshpass
+#   - Jetson reachable (house WiFi, or ethernet with your PC on 192.168.123.x)
+#   - sshpass installed:  sudo apt install sshpass  (or an SSH key on the Jetson)
+#   - Node 18+ to build the portal (skipped with a warning if npm is missing)
 # ============================================================================
 
 set -e
 
 # --- Jetson connection details ---
-JETSON_IP="192.168.123.18"
-JETSON_USER="unitree"
-JETSON_PASS="123"
+JETSON_IP="${JETSON_IP:-192.168.123.18}"
+JETSON_USER="${JETSON_USER:-unitree}"
+JETSON_PASS="${JETSON_PASS:-123}"   # Unitree default; override via env
 REMOTE_DIR="/home/unitree/fido"
 
 QUICK_MODE=false
@@ -62,6 +63,16 @@ else
     fail "SSH connection failed. Is the Go2 powered on? Check ethernet IP is 192.168.123.100."
 fi
 
+# --- Step 0: Build the React portal locally (Node isn't needed on the Jetson) ---
+echo ""
+echo "--- Step 0: Building portal ---"
+if command -v npm &> /dev/null; then
+    (cd home-companion/portal && npm ci --silent && npm run build) || fail "Portal build failed"
+    info "Portal built to home-companion/portal/dist"
+else
+    warn "npm not found; skipping portal build (daemon will fall back to the legacy PWA)"
+fi
+
 # --- Step 1: Create remote directories ---
 echo ""
 echo "--- Step 1: Setting up remote directories ---"
@@ -76,6 +87,7 @@ echo "First sync may be slow (audio files). Subsequent syncs are fast (rsync del
 $RSYNC_PASS rsync -avz --progress \
     -e "ssh -o StrictHostKeyChecking=no" \
     --exclude='dogbot/' \
+    --exclude='node_modules/' \
     --exclude='venv/' \
     --exclude='.venv/' \
     --exclude='__pycache__/' \
@@ -86,7 +98,7 @@ $RSYNC_PASS rsync -avz --progress \
     --exclude='~$*' \
     --exclude='*.docx' \
     --exclude='*.pdf' \
-    --exclude='*.html' \
+    --exclude='/*.html' \
     --exclude='docs/' \
     ./ "$JETSON_USER@$JETSON_IP:$REMOTE_DIR/"
 
@@ -135,21 +147,15 @@ if [ -f "home-companion/requirements.txt" ]; then
     echo "[OK] Home companion dependencies installed"
 fi
 
-# Also install office-companion requirements if present
-if [ -f "office-companion/requirements.txt" ]; then
-    echo "Installing office-companion dependencies..."
-    pip install -r office-companion/requirements.txt
-    echo "[OK] Office companion dependencies installed"
-fi
-
-# Check for go2_webrtc_connect
-if python -c "import go2_webrtc_connect" 2>/dev/null; then
-    echo "[OK] go2_webrtc_connect SDK is installed"
-else
-    echo "[!!] go2_webrtc_connect SDK NOT installed."
-    echo "     To install: cd /home/unitree && git clone https://github.com/legion1581/go2_webrtc_connect.git"
-    echo "     Then: cd go2_webrtc_connect && pip install -e ."
-fi
+# Check the WebRTC SDK version the daemon is written against
+python - <<'PY'
+try:
+    from importlib.metadata import version
+    v = version("unitree_webrtc_connect")
+    print("[OK] unitree_webrtc_connect", v) if v == "2.3.0" else print("[!!] unitree_webrtc_connect", v, "(expected 2.3.0)")
+except Exception as e:
+    print("[!!] unitree_webrtc_connect not installed:", e)
+PY
 
 echo ""
 echo "[OK] Python environment ready"
@@ -188,15 +194,11 @@ echo "========================================="
 echo "  Deployment complete!"
 echo "========================================="
 echo ""
-echo "To start the Fido PWA web server:"
+echo "Restart the daemon (systemd unit: home-companion/deploy/fido-web.service):"
 echo ""
-echo "  sshpass -p 123 ssh unitree@$JETSON_IP"
-echo "  cd fido"
-echo "  source venv/bin/activate"
-echo "  cd home-companion"
-echo "  python web_server.py"
+echo "  ssh $JETSON_USER@$JETSON_IP 'sudo systemctl restart fido-web'"
 echo ""
-echo "Then open http://192.168.123.18:8080 on any phone/tablet on the network."
+echo "Then open http://$JETSON_IP:8080 (or http://fido.local:8080) on the iPad."
 echo ""
 echo "Quick deploy (skip pip install):"
 echo "  ./deploy_to_jetson.sh --quick"

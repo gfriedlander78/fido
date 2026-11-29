@@ -108,38 +108,11 @@ class MediaPlayer:
         Returns:
             True if playback started successfully
         """
-        if not self.go2_connection:
-            logger.warning("No Go2 connection, falling back to local playback")
-            return await self.play_local(file_path, duration)
-
-        try:
-            from voice_module import play_audio_on_go2, ensure_connection
-
-            # Make sure the WebRTC connection is still alive (it may have
-            # dropped during TTS/API calls earlier in the performance)
-            self.go2_connection = await ensure_connection(self.go2_connection)
-
-            # Read the file
-            with open(file_path, "rb") as f:
-                audio_bytes = f.read()
-
-            filename = Path(file_path).stem
-            logger.info(f"Playing '{filename}' on Go2 speaker ({len(audio_bytes)} bytes)")
-
-            success = await play_audio_on_go2(
-                self.go2_connection, audio_bytes, filename_hint=filename
-            )
-            if success:
-                self._playing = True
-                # If duration is set, schedule a stop
-                if duration:
-                    asyncio.get_event_loop().call_later(duration, self.stop)
-            return success
-
-        except Exception as e:
-            logger.error(f"Go2 AudioHub playback failed: {e}")
-            logger.info("Falling back to local mpv playback")
-            return await self.play_local(file_path, duration)
+        # The legacy Go2-speaker path went through voice_module (removed with the
+        # cloud voice stack). Go2 AudioHub playback comes back with the music
+        # phase; until then everything plays locally on the Jetson.
+        logger.info("Go2 speaker playback not wired yet; playing locally")
+        return await self.play_local(file_path, duration)
 
     async def play_local(self, file_path: str, duration: int = None) -> bool:
         """
