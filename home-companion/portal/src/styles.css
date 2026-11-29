@@ -1,0 +1,186 @@
+/* iPad Pro landscape first (1366x1024 / 1194x834). Portrait and phones stack. */
+:root {
+  --bg: #14182b;
+  --surface: #1c2240;
+  --surface-2: #252c52;
+  --line: rgba(255, 255, 255, 0.08);
+  --text: #eef0f7;
+  --dim: #9aa0bd;
+  --accent: #e94560;
+  --good: #2ecc71;
+  --warn: #f1c40f;
+  --bad: #e74c3c;
+  --sim: #8e7cf0;
+  --blue: #3498db;
+  --pink: #e91e90;
+  --teal: #1abc9c;
+  --orange: #e67e22;
+  --radius: 18px;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Rounded", "Segoe UI", Roboto, sans-serif;
+  color: var(--text);
+  background: var(--bg);
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body, #root { height: 100%; }
+body {
+  background: var(--bg);
+  overflow: hidden;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+}
+button { font: inherit; color: inherit; border: none; background: none; cursor: pointer; touch-action: manipulation; }
+button:disabled { opacity: 0.35; cursor: default; }
+
+.app {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+
+/* ── top bar ─────────────────────────────────────────── */
+.topbar {
+  display: flex; align-items: center; gap: 16px;
+  padding: 14px 24px;
+  border-bottom: 1px solid var(--line);
+}
+.brand { font-size: 26px; font-weight: 800; letter-spacing: -0.5px; }
+.spacer { flex: 1; }
+.now-playing { color: var(--dim); font-weight: 600; }
+
+.status-pill {
+  display: flex; align-items: center; gap: 10px;
+  padding: 8px 14px; border-radius: 999px;
+  background: var(--surface); font-weight: 600; font-size: 15px;
+}
+.status-pill .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--warn); }
+.status-pill.good .dot { background: var(--good); box-shadow: 0 0 10px var(--good); }
+.status-pill.bad .dot { background: var(--bad); }
+.status-pill.sim .dot { background: var(--sim); }
+.mode-tag { font-size: 12px; padding: 2px 8px; border-radius: 8px; background: var(--surface-2); color: var(--dim); }
+.mode-tag.unknown { color: var(--warn); }
+
+.stop-btn {
+  background: var(--bad); color: white; font-weight: 900; font-size: 22px; letter-spacing: 2px;
+  padding: 14px 40px; border-radius: 14px;
+  box-shadow: 0 4px 18px rgba(231, 76, 60, 0.45);
+}
+.stop-btn:active { transform: scale(0.96); }
+
+/* ── three-column layout ─────────────────────────────── */
+.layout {
+  flex: 1; min-height: 0;
+  display: grid;
+  grid-template-columns: 290px 1fr 290px;
+  gap: 20px;
+  padding: 20px 24px;
+}
+.side { display: flex; flex-direction: column; justify-content: space-between; align-items: center; gap: 20px; min-height: 0; }
+.center { display: flex; flex-direction: column; min-height: 0; background: var(--surface); border-radius: var(--radius); overflow: hidden; }
+
+.quick { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; width: 100%; }
+.quick-btn {
+  display: flex; flex-direction: column; align-items: center; gap: 4px;
+  padding: 16px 8px; border-radius: 16px; background: var(--surface);
+  font-weight: 600; font-size: 15px;
+}
+.quick-btn .icon { font-size: 30px; }
+.quick-btn:active, .quick-btn.busy { background: var(--surface-2); }
+
+/* ── tabs + grid ─────────────────────────────────────── */
+.tabs { display: flex; gap: 6px; padding: 10px; border-bottom: 1px solid var(--line); overflow-x: auto; }
+.tabs button { padding: 10px 18px; border-radius: 12px; font-weight: 700; color: var(--dim); white-space: nowrap; }
+.tabs button.active { background: var(--surface-2); color: var(--text); }
+.panel { flex: 1; overflow-y: auto; padding: 18px; -webkit-overflow-scrolling: touch; }
+.empty { color: var(--dim); text-align: center; margin-top: 40px; }
+
+.trick-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 14px; }
+.trick {
+  aspect-ratio: 1 / 0.85;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+  border-radius: var(--radius); background: var(--surface-2);
+  border: 2px solid transparent; font-weight: 700; font-size: 16px;
+  transition: transform 0.08s, border-color 0.15s;
+}
+.trick .icon { font-size: 44px; }
+.trick:active { transform: scale(0.95); }
+.trick.g-greetings { background: linear-gradient(160deg, #24407a, #252c52); }
+.trick.g-dance { background: linear-gradient(160deg, #5a2a6e, #252c52); }
+.trick.g-stunts { background: linear-gradient(160deg, #6e2a35, #252c52); }
+.trick { position: relative; }
+.trick.caution::after { content: "⚠︎"; position: absolute; top: 8px; right: 12px; color: var(--warn); font-size: 14px; }
+.trick.armed { border-color: var(--warn); animation: pulse 0.8s infinite alternate; }
+.trick.busy { border-color: var(--good); }
+@keyframes pulse { from { box-shadow: 0 0 0 rgba(241, 196, 15, 0); } to { box-shadow: 0 0 22px rgba(241, 196, 15, 0.5); } }
+
+/* ── joystick ────────────────────────────────────────── */
+.joystick { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.joystick-zone {
+  position: relative; width: 240px; height: 240px; border-radius: 50%;
+  background: radial-gradient(circle, var(--surface-2), var(--surface));
+  border: 2px solid var(--line); touch-action: none;
+}
+.joystick-zone.horizontal { height: 120px; border-radius: 60px; }
+.joystick-zone.disabled { opacity: 0.4; }
+.joystick-knob {
+  position: absolute; top: 50%; left: 50%; width: 88px; height: 88px; border-radius: 50%;
+  background: var(--accent); box-shadow: 0 4px 16px rgba(233, 69, 96, 0.5); pointer-events: none;
+  transform: translate(-50%, -50%);
+}
+.joystick-label { color: var(--dim); font-weight: 700; font-size: 13px; text-transform: uppercase; letter-spacing: 1px; }
+
+/* ── push to talk ────────────────────────────────────── */
+.ptt {
+  width: 100%; flex: 1; max-height: 300px; min-height: 160px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+  border-radius: 28px; background: var(--surface); border: 3px solid var(--blue);
+  font-size: 20px; font-weight: 800; touch-action: none;
+}
+.ptt .mic { font-size: 64px; }
+.ptt.on { background: var(--blue); box-shadow: 0 0 40px rgba(52, 152, 219, 0.6); }
+
+/* ── shows + settings ────────────────────────────────── */
+.shows { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px; }
+.show { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 20px; border-radius: var(--radius); background: var(--surface-2); text-align: left; }
+.show .icon { font-size: 40px; }
+.show .label { font-weight: 800; font-size: 18px; }
+.show .desc { color: var(--dim); font-size: 14px; }
+.show.playing { border: 2px solid var(--good); opacity: 1; }
+.note { color: var(--dim); font-size: 14px; grid-column: 1 / -1; line-height: 1.4; }
+.mono { font-family: ui-monospace, Menlo, monospace; font-size: 13px; }
+
+.settings { display: flex; flex-direction: column; gap: 26px; max-width: 560px; }
+.settings h3 { font-size: 15px; text-transform: uppercase; letter-spacing: 1px; color: var(--dim); margin-bottom: 10px; }
+.seg { display: inline-flex; background: var(--surface-2); border-radius: 12px; padding: 4px; gap: 4px; margin-top: 10px; }
+.seg button { padding: 10px 22px; border-radius: 9px; font-weight: 700; color: var(--dim); }
+.seg button.active { background: var(--accent); color: white; }
+.row { display: flex; align-items: center; gap: 14px; }
+.row input[type="range"] { flex: 1; accent-color: var(--accent); height: 32px; }
+.val { width: 50px; text-align: right; font-weight: 700; }
+
+/* ── toasts ──────────────────────────────────────────── */
+.toasts { position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom)); transform: translateX(-50%); display: flex; flex-direction: column; gap: 8px; align-items: center; pointer-events: none; z-index: 10; }
+.toast { padding: 12px 22px; border-radius: 14px; background: var(--surface-2); font-weight: 600; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4); animation: in 0.15s ease-out; }
+.toast.ok { border-left: 4px solid var(--good); }
+.toast.error { border-left: 4px solid var(--bad); }
+@keyframes in { from { opacity: 0; transform: translateY(8px); } }
+
+/* ── smaller iPads in landscape ──────────────────────── */
+@media (max-width: 1250px) {
+  .layout { grid-template-columns: 240px 1fr 240px; gap: 14px; padding: 14px; }
+  .joystick-zone { width: 200px; height: 200px; }
+  .joystick-zone.horizontal { height: 100px; }
+}
+
+/* ── portrait / phone: stack ─────────────────────────── */
+@media (orientation: portrait), (max-width: 820px) {
+  body { overflow: auto; }
+  .layout { display: flex; flex-direction: column; }
+  .center { min-height: 420px; }
+  .side { flex-direction: row; flex-wrap: wrap; justify-content: center; }
+  .ptt { flex: none; min-height: 120px; }
+  .stop-btn { padding: 12px 24px; }
+}

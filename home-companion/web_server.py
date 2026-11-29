@@ -1,565 +1,410 @@
 """
-Fido Home Companion Web Server
+Fido control daemon (FastAPI).
 
-Serves the family control PWA and handles API requests to control the robot.
-Runs on the Jetson Orin NX, accessible from any device on the home WiFi.
+Replaces the old stdlib http.server version of this file. Same job, same
+port, same systemd unit (`fido-web` runs `python web_server.py`): serve the
+portal and drive the dog. The robot logic lives in robot.py, the command
+catalog and normal/MCF id resolution in commands.py.
 
-Usage:
-    python web_server.py                    # default port 8080
-    python web_server.py --port 9000        # custom port
-    FIDO_MEDIA_DIR=~/fido/media python web_server.py
+Run:
+    python web_server.py                  # 0.0.0.0:8080
+    FIDO_PORT=9000 python web_server.py
+    FIDO_SIMULATE=1 python web_server.py  # no robot needed
+
+Config (env vars, or an env file passed to systemd; never commit secrets):
+    FIDO_PORT          default 8080
+    FIDO_HOST          default 0.0.0.0
+    FIDO_ROBOT_IP      default 192.168.123.161 (Go2 main board from the Jetson)
+    FIDO_AES_KEY       per-device key, needed on firmware >= 1.1.15
+    FIDO_SPORT_MAP     auto | normal | mcf   (default auto)
+    FIDO_SIMULATE      1 to run without the robot
+    FIDO_MEDIA_DIR     sound/music folder (default ../media)
+    FIDO_MAX_VX / FIDO_MAX_VY / FIDO_MAX_VYAW / FIDO_MOVE_TIMEOUT  joystick limits
 
 Endpoints:
-    GET  /                  - Serves the PWA (index.html)
-    GET  /manifest.json     - PWA manifest
-    POST /api/trick         - Execute a trick  { "sport_id": 1022 }
-    POST /api/routine       - Run a routine    { "name": "ymca" }
-    POST /api/sound         - Play a sound     { "file": "drumroll.mp3" }
-    POST /api/move          - Joystick move    { "vx": 0.5, "vy": 0, "vyaw": 0 }
-    POST /api/setting       - Change setting   { "key": "volume", "value": 70 }
-    POST /api/party         - Toggle party mode
-    GET  /api/status        - Robot connection status
-    GET  /api/sounds        - List available sound files
+    GET  /api/status            connection + sport-map status
+    GET  /api/commands          command catalog, with availability for the current map
+    POST /api/command/{key}     run a command: stand, sit, down, hello, stop, dance1...
+    POST /api/stop              stop moving and cancel any routine
+    POST /api/move              {"x": 0..1, "y": .., "yaw": ..} normalized stick values
+    GET  /api/routines          choreographed routines
+    POST /api/routine           {"name": "ymca"}
+    GET  /api/sounds            files in the media dir
+    POST /api/sound             {"file": "drumroll.mp3"}
+    POST /api/setting           {"key": "volume"|"obstacle_avoidance"|"body_height"|"led_color", "value": ...}
+    POST /api/sport-map         {"mode": "normal"|"mcf"|"auto"}
+    POST /api/voice/ptt         {"state": "start"|"stop"}  placeholder until the voice loop lands
+    POST /api/trick             {"sport_id": 1016}  legacy raw normal-mode ids, translated
+    WS   /ws                    status push; also accepts {"type":"move",...} and {"type":"ping"}
 """
 
 import asyncio
 import json
 import logging
 import os
-import random
-import signal
 import subprocess
-import sys
-import threading
 import time
-from http.server import HTTPServer, SimpleHTTPRequestHandler
+from contextlib import asynccontextmanager
 from pathlib import Path
-from urllib.parse import urlparse
+from typing import Any, List, Optional, Set
 
-# ── Config ────────────────────────────────────────────────────────────────────
-HOST = "0.0.0.0"
-PORT = int(os.environ.get("FIDO_PORT", 8080))
-STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
-MEDIA_DIR = os.environ.get(
-    "FIDO_MEDIA_DIR",
-    os.path.join(os.path.dirname(__file__), "..", "media")
-)
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
-logger = logging.getLogger("fido-web")
+from commands import GROUP_LABELS
+from robot import CommandError, Robot, RobotSettings
 
+HERE = Path(__file__).resolve().parent
+PORTAL_DIST = Path(os.environ.get("FIDO_PORTAL_DIR", HERE / "portal" / "dist"))
+LEGACY_STATIC = HERE / "static"
+MEDIA_DIR = Path(os.environ.get("FIDO_MEDIA_DIR", HERE.parent / "media"))
+SOUND_EXTS = {".mp3", ".m4a", ".wav", ".ogg", ".flac"}
 
-# ── Robot Connection (WebRTC) ─────────────────────────────────────────────────
-# The Go2 communicates via WebRTC. We maintain a persistent connection and
-# an asyncio event loop on a background thread for async SDK calls.
-
-_go2_connection = None
-_media_player = None
-_choreography_engine = None
-_event_loop = None
-_loop_thread = None
-_party_mode = False
-_party_thread = None
-
-# Tricks used in party mode (fun, crowd-pleasing ones)
-PARTY_TRICKS = [1016, 1022, 1023, 1033, 1029, 1036, 1031, 1032,
-                1030, 1044, 1301, 1302, 1304, 1305, 1020, 1028]
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+logger = logging.getLogger("fido.web")
 
 
-def _start_event_loop():
-    """Run an asyncio event loop on a background thread for robot commands."""
-    global _event_loop
-    _event_loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(_event_loop)
-    _event_loop.run_forever()
+# ── Routines (choreography.py) ───────────────────────────────────────────────
 
+class Routines:
+    """Wraps the legacy ChoreographyEngine so it runs on our event loop."""
 
-def _run_async(coro):
-    """Run an async coroutine on the background event loop. Returns the result."""
-    if _event_loop is None or not _event_loop.is_running():
-        return None
-    future = asyncio.run_coroutine_threadsafe(coro, _event_loop)
-    try:
-        return future.result(timeout=10)
-    except Exception as e:
-        logger.error(f"Async call failed: {e}")
-        return None
-
-
-async def _connect_to_robot():
-    """Establish WebRTC connection to the Go2."""
-    global _go2_connection, _media_player, _choreography_engine
-    try:
-        from voice_module import connect_to_go2, ensure_connection
-        from media_player import MediaPlayer
-        from choreography import ChoreographyEngine
-
-        logger.info("Connecting to Go2 via WebRTC...")
-        _go2_connection = await connect_to_go2()
-        logger.info("Connected to Go2!")
-
-        # Initialize media player
-        _media_player = MediaPlayer(_go2_connection)
-        _media_player.ensure_media_dir()
-        songs = _media_player.list_songs()
-        logger.info(f"Media player ready. Songs: {songs}")
-
-        # Initialize choreography engine
-        _choreography_engine = ChoreographyEngine(
-            sport_command_fn=_execute_sport_async,
-            speak_fn=_speak_async,
-            media_player=_media_player,
-        )
-        logger.info("Choreography engine ready")
-
-        return True
-    except ImportError as e:
-        logger.warning(f"Robot SDK not available (running off-robot): {e}")
-        return False
-    except Exception as e:
-        logger.error(f"Failed to connect to robot: {e}")
-        return False
-
-
-async def _ensure_connected():
-    """Re-establish connection if it dropped."""
-    global _go2_connection
-    try:
-        from voice_module import ensure_connection
-        _go2_connection = await ensure_connection(_go2_connection)
-        if _media_player:
-            _media_player.update_connection(_go2_connection)
-    except Exception as e:
-        logger.error(f"Reconnect failed: {e}")
-
-
-async def _execute_sport_async(sport_id: int):
-    """Send a sport command to the Go2 via WebRTC."""
-    try:
-        from unitree_webrtc_connect import RTC_TOPIC
-        await _ensure_connected()
-        pub_sub = _go2_connection.datachannel.pub_sub
-        response = await pub_sub.publish_request_new(
-            RTC_TOPIC["SPORT_MOD"],
-            {"api_id": sport_id}
-        )
-        logger.info(f"Sport command {sport_id}: {response}")
-        return response
-    except Exception as e:
-        logger.error(f"Sport command {sport_id} failed: {e}")
-        return None
-
-
-async def _execute_move_async(vx: float, vy: float, vyaw: float):
-    """Send a single Move command (joystick tick)."""
-    try:
-        from unitree_webrtc_connect import RTC_TOPIC, SPORT_CMD
-        await _ensure_connected()
-        pub_sub = _go2_connection.datachannel.pub_sub
-        await pub_sub.publish_request_new(
-            RTC_TOPIC["SPORT_MOD"],
-            {
-                "api_id": SPORT_CMD["Move"],
-                "parameter": json.dumps({"x": vx, "y": vy, "z": vyaw})
-            }
-        )
-    except Exception as e:
-        logger.error(f"Move failed: {e}")
-
-
-async def _speak_async(text: str):
-    """TTS through the Go2 speaker."""
-    try:
-        from voice_module import text_to_speech, play_audio_on_go2
-        await _ensure_connected()
-        tts_audio = await text_to_speech(text)
-        if tts_audio and _go2_connection:
-            await play_audio_on_go2(_go2_connection, tts_audio)
-    except Exception as e:
-        logger.error(f"Speak failed: {e}")
-
-
-async def _set_led_color_async(color: str):
-    """Set the Go2 face LED color via VUI topic."""
-    try:
-        from unitree_webrtc_connect import RTC_TOPIC
-        await _ensure_connected()
-        pub_sub = _go2_connection.datachannel.pub_sub
-        await pub_sub.publish_request_new(
-            RTC_TOPIC["VUI"],
-            {"api_id": 1003, "parameter": json.dumps({"color": color})}
-        )
-        logger.info(f"LED color set to {color}")
-    except Exception as e:
-        logger.error(f"LED color failed: {e}")
-
-
-async def _set_obstacle_avoidance_async(enabled: bool):
-    """Toggle obstacle avoidance via the dedicated topic."""
-    try:
-        from unitree_webrtc_connect import RTC_TOPIC
-        await _ensure_connected()
-        pub_sub = _go2_connection.datachannel.pub_sub
-        api_id = 1 if enabled else 0
-        await pub_sub.publish_request_new(
-            RTC_TOPIC["OBSTACLES_AVOID"],
-            {"api_id": api_id}
-        )
-        logger.info(f"Obstacle avoidance: {'ON' if enabled else 'OFF'}")
-    except Exception as e:
-        logger.error(f"Obstacle avoidance toggle failed: {e}")
-
-
-async def _run_routine_async(name: str):
-    """Run a choreographed routine (YMCA, Yakko's, Hamilton)."""
-    if _choreography_engine is None:
-        return False
-    try:
-        routine_map = {
-            "ymca": "YMCA",
-            "yakkos": "Yakko's World",
-            "hamilton": "Hamilton",
-        }
-        routine_name = routine_map.get(name)
-        if routine_name:
-            await _choreography_engine.perform(routine_name)
-            return True
-        return False
-    except Exception as e:
-        logger.error(f"Routine '{name}' failed: {e}")
-        return False
-
-
-async def _play_sound_async(filename: str):
-    """Play a sound file through the media player."""
-    if _media_player is None:
-        return False
-    try:
-        await _media_player.play(filename)
-        return True
-    except Exception as e:
-        logger.error(f"Sound '{filename}' failed: {e}")
-        return False
-
-
-# ── Synchronous API Functions (called from HTTP handler thread) ───────────────
-
-def is_connected() -> bool:
-    return _go2_connection is not None
-
-
-def execute_trick(sport_id: int) -> dict:
-    """Send a sport command to the robot."""
-    if not is_connected():
-        logger.info(f"[SIM] Trick {sport_id}")
-        return {"ok": True, "simulated": True, "sport_id": sport_id}
-    _run_async(_execute_sport_async(sport_id))
-    return {"ok": True, "sport_id": sport_id}
-
-
-def execute_move(vx: float, vy: float, vyaw: float) -> dict:
-    """Send a joystick move command."""
-    if not is_connected():
-        logger.info(f"[SIM] Move vx={vx} vy={vy} vyaw={vyaw}")
-        return {"ok": True, "simulated": True}
-    _run_async(_execute_move_async(vx, vy, vyaw))
-    return {"ok": True}
-
-
-def run_routine(name: str) -> dict:
-    """Start a choreographed routine in the background."""
-    if not is_connected():
-        logger.info(f"[SIM] Routine: {name}")
-        return {"ok": True, "simulated": True, "routine": name}
-    # Run routine in background (they take minutes)
-    threading.Thread(
-        target=lambda: _run_async(_run_routine_async(name)),
-        daemon=True,
-    ).start()
-    return {"ok": True, "routine": name}
-
-
-def play_sound(filename: str) -> dict:
-    """Play a sound file from the media directory."""
-    path = os.path.join(MEDIA_DIR, filename)
-    if not os.path.exists(path):
-        return {"ok": False, "error": f"File not found: {filename}"}
-    if not is_connected():
-        logger.info(f"[SIM] Sound: {filename}")
-        return {"ok": True, "simulated": True, "file": filename}
-    threading.Thread(
-        target=lambda: _run_async(_play_sound_async(filename)),
-        daemon=True,
-    ).start()
-    return {"ok": True, "file": filename}
-
-
-def list_sounds() -> list:
-    """List available sound files in media directory."""
-    if not os.path.exists(MEDIA_DIR):
-        return []
-    extensions = {".mp3", ".m4a", ".wav", ".ogg"}
-    return sorted(
-        f for f in os.listdir(MEDIA_DIR)
-        if os.path.splitext(f)[1].lower() in extensions
-    )
-
-
-def set_setting(key: str, value) -> dict:
-    """Apply a robot setting."""
-    if not is_connected():
-        logger.info(f"[SIM] Setting {key} = {value}")
-        return {"ok": True, "simulated": True, "key": key, "value": value}
-
-    if key == "volume":
-        # Use amixer on the Jetson to set volume (0-100)
+    def __init__(self, robot: Robot):
+        self.robot = robot
+        self.current = None  # type: Optional[str]
+        self._task = None  # type: Optional[asyncio.Task]
+        self.engine = None
+        self.media = None
         try:
-            vol = max(0, min(100, int(value)))
-            subprocess.run(
-                ["amixer", "sset", "Master", f"{vol}%"],
-                capture_output=True, timeout=5
+            from choreography import ChoreographyEngine
+            from media_player import MediaPlayer
+
+            self.media = MediaPlayer(None, media_dir=str(MEDIA_DIR))
+            self.engine = ChoreographyEngine(
+                sport_command_fn=self._sport,
+                speak_fn=self._speak,
+                media_player=self.media,
             )
-            logger.info(f"Volume set to {vol}%")
-            return {"ok": True, "key": key, "value": vol}
         except Exception as e:
-            logger.error(f"Volume failed: {e}")
-            return {"ok": False, "error": str(e)}
+            logger.warning("Choreography unavailable: %s", e)
 
-    elif key == "obstacle_avoidance":
-        _run_async(_set_obstacle_avoidance_async(bool(value)))
-        return {"ok": True, "key": key, "value": value}
+    async def _sport(self, normal_id: int) -> None:
+        await self.robot.legacy_sport_id(normal_id)
 
-    elif key == "mode":
-        # Map mode names to sport commands
-        mode_cmds = {
-            "normal": 1004,   # StandUp (back to normal)
-            "stairs": 1019,   # ContinuousGait (good for stairs)
-            "fast": 1015,     # SpeedLevel
-            "locked": 1001,   # Damp (go limp / emergency stop)
-        }
-        cmd = mode_cmds.get(value)
-        if cmd:
-            _run_async(_execute_sport_async(cmd))
-        return {"ok": True, "key": key, "value": value}
+    async def _speak(self, text: str) -> None:
+        # Local TTS (Piper) arrives with the voice loop. For now, log it.
+        logger.info("[speak] %s", text)
 
-    elif key == "led_color":
-        _run_async(_set_led_color_async(str(value)))
-        return {"ok": True, "key": key, "value": value}
+    def names(self) -> List[str]:
+        if self.engine is None:
+            return []
+        from choreography import get_routine_names
+        return get_routine_names()
 
-    elif key == "body_height":
-        # BodyHeight command (1013) with height parameter
+    def start(self, name: str) -> None:
+        if self.engine is None:
+            raise CommandError("Choreography engine not available", 503)
+        if name not in self.names():
+            raise CommandError("Unknown routine '{}'".format(name), 404)
+        if self._task is not None and not self._task.done():
+            raise CommandError("Already performing {}".format(self.current), 409)
+        self.current = name
+        self._task = asyncio.get_event_loop().create_task(self._run(name))
+
+    async def _run(self, name: str) -> None:
         try:
-            from unitree_webrtc_connect import RTC_TOPIC, SPORT_CMD
-            async def _set_height():
-                await _ensure_connected()
-                pub_sub = _go2_connection.datachannel.pub_sub
-                await pub_sub.publish_request_new(
-                    RTC_TOPIC["SPORT_MOD"],
-                    {
-                        "api_id": SPORT_CMD["BodyHeight"],
-                        "parameter": json.dumps({"data": float(value) / 100.0})
-                    }
-                )
-            _run_async(_set_height())
-        except ImportError:
-            logger.info(f"[SIM] Body height = {value}")
-        return {"ok": True, "key": key, "value": value}
+            result = await self.engine.perform(name)
+            logger.info("Routine %s finished: %s", name, result)
+        finally:
+            self.current = None
 
-    return {"ok": False, "error": f"Unknown setting: {key}"}
+    async def cancel(self) -> None:
+        if self.engine is not None and self.engine.is_performing:
+            self.engine.cancel()
+        if self._task is not None and not self._task.done():
+            self._task.cancel()
+        self.current = None
 
 
-def toggle_party_mode() -> dict:
-    """Toggle party mode: random tricks on a timer with music."""
-    global _party_mode, _party_thread
-    _party_mode = not _party_mode
-    logger.info(f"Party mode: {'ON' if _party_mode else 'OFF'}")
+# ── Status broadcast ─────────────────────────────────────────────────────────
 
-    if _party_mode and _party_thread is None:
-        def party_loop():
-            global _party_mode, _party_thread
-            logger.info("Party mode started!")
-            # Play a song if connected
-            if is_connected():
-                _run_async(_play_sound_async("ymca.m4a"))
-            while _party_mode:
-                trick = random.choice(PARTY_TRICKS)
-                if is_connected():
-                    _run_async(_execute_sport_async(trick))
-                else:
-                    logger.info(f"[SIM] Party trick: {trick}")
-                time.sleep(random.uniform(4, 8))
-            logger.info("Party mode stopped")
-            _party_thread = None
+class Hub:
+    """Fans status snapshots out to connected WebSocket clients."""
 
-        _party_thread = threading.Thread(target=party_loop, daemon=True)
-        _party_thread.start()
+    def __init__(self):
+        self.queues = set()  # type: Set[asyncio.Queue]
 
-    return {"ok": True, "party_mode": _party_mode}
+    def publish(self, snap: dict) -> None:
+        for q in list(self.queues):
+            if q.full():
+                try:
+                    q.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+            q.put_nowait(snap)
 
 
-# ── HTTP Handler ──────────────────────────────────────────────────────────────
-
-class FidoHandler(SimpleHTTPRequestHandler):
-    """Serves static files and handles API requests."""
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, directory=STATIC_DIR, **kwargs)
-
-    def do_GET(self):
-        path = urlparse(self.path).path
-
-        if path == "/api/status":
-            self._json_response({
-                "connected": is_connected(),
-                "party_mode": _party_mode,
-                "sounds": list_sounds(),
-            })
-        elif path == "/api/sounds":
-            self._json_response({"sounds": list_sounds()})
-        elif path == "/manifest.json":
-            manifest_path = os.path.join(STATIC_DIR, "manifest.json")
-            if os.path.exists(manifest_path):
-                self.send_response(200)
-                self.send_header("Content-Type", "application/manifest+json")
-                self.end_headers()
-                with open(manifest_path, "rb") as f:
-                    self.wfile.write(f.read())
-            else:
-                self.send_error(404)
-        else:
-            if path == "/" or not path.startswith("/api"):
-                self.path = "/index.html"
-            super().do_GET()
-
-    def do_POST(self):
-        path = urlparse(self.path).path
-        body = self._read_body()
-
-        if path == "/api/trick":
-            sport_id = body.get("sport_id")
-            if sport_id is None:
-                self._json_response({"ok": False, "error": "Missing sport_id"}, 400)
-                return
-            self._json_response(execute_trick(int(sport_id)))
-
-        elif path == "/api/routine":
-            name = body.get("name")
-            if not name:
-                self._json_response({"ok": False, "error": "Missing routine name"}, 400)
-                return
-            self._json_response(run_routine(name))
-
-        elif path == "/api/sound":
-            filename = body.get("file")
-            if not filename:
-                self._json_response({"ok": False, "error": "Missing file name"}, 400)
-                return
-            self._json_response(play_sound(filename))
-
-        elif path == "/api/move":
-            vx = float(body.get("vx", 0))
-            vy = float(body.get("vy", 0))
-            vyaw = float(body.get("vyaw", 0))
-            self._json_response(execute_move(vx, vy, vyaw))
-
-        elif path == "/api/party":
-            self._json_response(toggle_party_mode())
-
-        elif path == "/api/setting":
-            key = body.get("key")
-            value = body.get("value")
-            if not key:
-                self._json_response({"ok": False, "error": "Missing key"}, 400)
-                return
-            self._json_response(set_setting(key, value))
-
-        else:
-            self.send_error(404)
-
-    def _read_body(self) -> dict:
-        try:
-            length = int(self.headers.get("Content-Length", 0))
-            if length == 0:
-                return {}
-            raw = self.rfile.read(length)
-            return json.loads(raw)
-        except Exception:
-            return {}
-
-    def _json_response(self, data: dict, status: int = 200):
-        body = json.dumps(data).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.end_headers()
-        self.wfile.write(body)
-
-    def do_OPTIONS(self):
-        """Handle CORS preflight."""
-        self.send_response(204)
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
-        self.end_headers()
-
-    def log_message(self, format, *args):
-        msg = format % args
-        if "/api/" in msg:
-            logger.info(msg)
+def full_status(app: FastAPI) -> dict:
+    robot = app.state.robot  # type: Robot
+    snap = robot.status()
+    snap["routine"] = app.state.routines.current
+    snap["voice"] = {"ptt": app.state.ptt, "implemented": False}
+    snap["server_time"] = time.time()
+    return snap
 
 
-# ── Main ──────────────────────────────────────────────────────────────────────
+# ── App ──────────────────────────────────────────────────────────────────────
 
-def main():
-    global _loop_thread
-
-    port = PORT
-    if len(sys.argv) > 1 and sys.argv[1] == "--port":
-        port = int(sys.argv[2])
-
-    # Ensure directories exist
-    os.makedirs(STATIC_DIR, exist_ok=True)
-    os.makedirs(MEDIA_DIR, exist_ok=True)
-
-    # Start background event loop for async robot commands
-    _loop_thread = threading.Thread(target=_start_event_loop, daemon=True)
-    _loop_thread.start()
-    # Give the loop a moment to start
-    time.sleep(0.1)
-
-    # Try to connect to the robot (non-blocking, falls back to sim mode)
-    connected = _run_async(_connect_to_robot())
-    if connected:
-        logger.info("Robot connected! All commands are live.")
-    else:
-        logger.info("Robot not connected. Running in simulation mode.")
-        logger.info("  (Tricks will log but not execute. PWA works normally.)")
-
-    # Start HTTP server
-    server = HTTPServer((HOST, port), FidoHandler)
-    logger.info(f"Fido Home Companion running on http://{HOST}:{port}")
-    logger.info(f"Media directory: {os.path.abspath(MEDIA_DIR)}")
-    logger.info(f"Open on your phone: http://<jetson-ip>:{port}")
-
-    def shutdown(sig, frame):
-        logger.info("Shutting down...")
-        global _party_mode
-        _party_mode = False
-        if _event_loop:
-            _event_loop.call_soon_threadsafe(_event_loop.stop)
-        server.shutdown()
-
-    signal.signal(signal.SIGINT, shutdown)
-    signal.signal(signal.SIGTERM, shutdown)
-
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    robot = Robot(RobotSettings.from_env())
+    app.state.robot = robot
+    app.state.routines = Routines(robot)
+    app.state.hub = Hub()
+    app.state.ptt = "idle"
+    robot.add_listener(lambda _snap: app.state.hub.publish(full_status(app)))
+    await robot.start()
+    logger.info("Fido daemon up (simulated=%s, sport_mode=%s)", robot.simulated, robot.sport_mode)
     try:
-        server.serve_forever()
-    except KeyboardInterrupt:
+        yield
+    finally:
+        await app.state.routines.cancel()
+        await robot.close()
+
+
+app = FastAPI(title="Fido", version="0.2.0", lifespan=lifespan)
+
+
+@app.exception_handler(CommandError)
+async def _command_error(_request: Request, exc: CommandError):
+    return JSONResponse({"ok": False, "error": str(exc)}, status_code=exc.status)
+
+
+class MoveBody(BaseModel):
+    x: float = Field(0.0, ge=-1.0, le=1.0, description="forward(+)/back(-), normalized")
+    y: float = Field(0.0, ge=-1.0, le=1.0, description="left(+)/right(-), normalized")
+    yaw: float = Field(0.0, ge=-1.0, le=1.0, description="turn left(+)/right(-), normalized")
+
+
+class RoutineBody(BaseModel):
+    name: str
+
+
+class SoundBody(BaseModel):
+    file: str
+
+
+class SettingBody(BaseModel):
+    key: str
+    value: Any = None
+
+
+class SportMapBody(BaseModel):
+    mode: str
+
+
+class PttBody(BaseModel):
+    state: str
+
+
+class TrickBody(BaseModel):
+    sport_id: int
+
+
+@app.get("/api/status")
+async def get_status():
+    return full_status(app)
+
+
+@app.get("/api/commands")
+async def get_commands():
+    robot = app.state.robot  # type: Robot
+    return {
+        "sport_mode": robot.sport_mode,
+        "groups": [{"key": k, "label": v} for k, v in GROUP_LABELS.items()],
+        "commands": robot.maps.catalog(robot.sport_mode),
+    }
+
+
+@app.post("/api/command/{key}")
+async def post_command(key: str):
+    if key == "stop":
+        await app.state.routines.cancel()
+    return await app.state.robot.command(key)
+
+
+@app.post("/api/stop")
+async def post_stop():
+    await app.state.routines.cancel()
+    return await app.state.robot.command("stop")
+
+
+@app.post("/api/move")
+async def post_move(body: MoveBody):
+    return await app.state.robot.move(body.x, body.y, body.yaw)
+
+
+@app.post("/api/trick")
+async def post_trick(body: TrickBody):
+    """Legacy endpoint: raw normal-mode sport id, translated to the active map."""
+    result = await app.state.robot.legacy_sport_id(body.sport_id)
+    if result is None:
+        raise CommandError("sport_id {} not available in {} mode".format(
+            body.sport_id, app.state.robot.sport_mode), 409)
+    return result
+
+
+@app.get("/api/routines")
+async def get_routines():
+    return {"routines": app.state.routines.names(), "current": app.state.routines.current}
+
+
+@app.post("/api/routine")
+async def post_routine(body: RoutineBody):
+    app.state.routines.start(body.name)
+    app.state.hub.publish(full_status(app))
+    return {"ok": True, "routine": body.name}
+
+
+def _list_sounds() -> List[str]:
+    if not MEDIA_DIR.is_dir():
+        return []
+    return sorted(p.name for p in MEDIA_DIR.iterdir() if p.suffix.lower() in SOUND_EXTS)
+
+
+@app.get("/api/sounds")
+async def get_sounds():
+    return {"sounds": _list_sounds()}
+
+
+@app.post("/api/sound")
+async def post_sound(body: SoundBody):
+    if body.file not in _list_sounds():  # also blocks path traversal
+        raise HTTPException(404, "Sound not found: {}".format(body.file))
+    media = app.state.routines.media
+    if media is None:
+        raise CommandError("Media player not available", 503)
+    asyncio.get_event_loop().create_task(media.play(body.file, method="local"))
+    return {"ok": True, "file": body.file}
+
+
+@app.post("/api/setting")
+async def post_setting(body: SettingBody):
+    robot = app.state.robot  # type: Robot
+    key, value = body.key, body.value
+    if key == "volume":
+        vol = max(0, min(100, int(value)))
+        try:
+            subprocess.run(["amixer", "sset", "Master", "{}%".format(vol)],
+                           capture_output=True, timeout=5)
+        except (OSError, subprocess.SubprocessError) as e:
+            raise CommandError("Volume failed: {}".format(e), 500)
+        return {"ok": True, "key": key, "value": vol}
+    if key == "obstacle_avoidance":
+        await robot.set_obstacle_avoidance(bool(value))
+    elif key == "body_height":
+        await robot.set_body_height(float(value))
+    elif key == "led_color":
+        await robot.set_led_color(str(value))
+    else:
+        raise CommandError("Unknown setting: {}".format(key))
+    return {"ok": True, "key": key, "value": value}
+
+
+@app.post("/api/sport-map")
+async def post_sport_map(body: SportMapBody):
+    robot = app.state.robot  # type: Robot
+    if body.mode == "auto":
+        await robot.redetect_sport_mode()
+    else:
+        robot.override_sport_mode(body.mode)
+    return {"ok": True, "sport_mode": robot.sport_mode, "source": robot.sport_mode_source}
+
+
+@app.post("/api/voice/ptt")
+async def post_ptt(body: PttBody):
+    if body.state not in ("start", "stop"):
+        raise CommandError("state must be start or stop")
+    app.state.ptt = "listening" if body.state == "start" else "idle"
+    logger.info("[voice] push-to-talk %s (voice loop not built yet)", body.state)
+    app.state.hub.publish(full_status(app))
+    return {"ok": True, "implemented": False, "ptt": app.state.ptt}
+
+
+@app.websocket("/ws")
+async def ws(websocket: WebSocket):
+    await websocket.accept()
+    hub = app.state.hub  # type: Hub
+    queue = asyncio.Queue(maxsize=8)  # type: asyncio.Queue
+    hub.queues.add(queue)
+    await websocket.send_json({"type": "status", "status": full_status(app)})
+
+    async def sender():
+        while True:
+            try:
+                snap = await asyncio.wait_for(queue.get(), timeout=5.0)
+            except asyncio.TimeoutError:
+                snap = full_status(app)  # heartbeat so the portal can spot a dead link
+            await websocket.send_json({"type": "status", "status": snap})
+
+    send_task = asyncio.get_event_loop().create_task(sender())
+    try:
+        while True:
+            raw = await websocket.receive_text()
+            try:
+                msg = json.loads(raw)
+            except ValueError:
+                continue
+            kind = msg.get("type")
+            if kind == "move":
+                try:
+                    await app.state.robot.move(float(msg.get("x", 0)), float(msg.get("y", 0)),
+                                               float(msg.get("yaw", 0)))
+                except CommandError as e:
+                    await websocket.send_json({"type": "error", "error": str(e)})
+            elif kind == "ping":
+                await websocket.send_json({"type": "pong", "t": msg.get("t")})
+    except WebSocketDisconnect:
         pass
     finally:
-        server.server_close()
-        logger.info("Server stopped.")
+        send_task.cancel()
+        hub.queues.discard(queue)
+        # Whoever was driving just vanished: the dead-man timer will stop the dog.
+
+
+# ── Static: React portal (built), legacy PWA kept at /legacy for now ─────────
+
+if LEGACY_STATIC.is_dir():
+    app.mount("/legacy", StaticFiles(directory=str(LEGACY_STATIC), html=True), name="legacy")
+
+if PORTAL_DIST.is_dir() and (PORTAL_DIST / "index.html").is_file():
+    if (PORTAL_DIST / "assets").is_dir():
+        app.mount("/assets", StaticFiles(directory=str(PORTAL_DIST / "assets")), name="assets")
+
+    @app.get("/{path:path}", include_in_schema=False)
+    async def spa(path: str):
+        if path.startswith("api/"):
+            raise HTTPException(404)
+        candidate = (PORTAL_DIST / path).resolve()
+        if path and candidate.is_file() and PORTAL_DIST.resolve() in candidate.parents:
+            return FileResponse(str(candidate))
+        return FileResponse(str(PORTAL_DIST / "index.html"))
+else:
+    @app.get("/", include_in_schema=False)
+    async def no_portal():
+        logger.warning("Portal not built (%s missing); serving legacy PWA", PORTAL_DIST)
+        return RedirectResponse("/legacy/")
+
+
+def main() -> None:
+    import uvicorn
+
+    host = os.environ.get("FIDO_HOST", "0.0.0.0")
+    port = int(os.environ.get("FIDO_PORT", "8080"))
+    MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+    uvicorn.run(app, host=host, port=port, log_level="info")
 
 
 if __name__ == "__main__":
