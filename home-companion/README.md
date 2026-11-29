@@ -51,6 +51,9 @@ npm run build      # writes portal/dist, which web_server.py serves
 
 ## Deploy to the Jetson
 
+**Step-by-step (backup, Python 3.8 venv, SDK 2.0.5 → 2.3.0, fido.env, service
+restart, rollback): see [DEPLOY.md](DEPLOY.md).** Summary:
+
 Node isn't needed on the Jetson: build `portal/dist` on the laptop and copy it
 over with the Python files (`deploy_to_jetson.sh` does both).
 

@@ -20,7 +20,7 @@ set -e
 # --- Jetson connection details ---
 JETSON_IP="${JETSON_IP:-192.168.123.18}"
 JETSON_USER="${JETSON_USER:-unitree}"
-JETSON_PASS="${JETSON_PASS:-123}"   # Unitree default; override via env
+JETSON_PASS="${JETSON_PASS:-}"   # empty = SSH key auth (recommended, see home-companion/DEPLOY.md)
 REMOTE_DIR="/home/unitree/fido"
 
 QUICK_MODE=false
@@ -45,22 +45,25 @@ echo "  Fido Deploy: WSL2 -> Jetson Orin NX"
 echo "========================================="
 echo ""
 
-# Check sshpass is installed
-if ! command -v sshpass &> /dev/null; then
-    warn "sshpass not found. Installing it now..."
-    sudo apt update && sudo apt install -y sshpass
+# SSH shorthand: key auth by default; sshpass only if JETSON_PASS is set
+if [ -n "$JETSON_PASS" ]; then
+    if ! command -v sshpass &> /dev/null; then
+        warn "sshpass not found. Installing it now..."
+        sudo apt update && sudo apt install -y sshpass
+    fi
+    SSH_CMD="sshpass -p $JETSON_PASS ssh -o StrictHostKeyChecking=accept-new $JETSON_USER@$JETSON_IP"
+    RSYNC_PASS="sshpass -p $JETSON_PASS"
+else
+    SSH_CMD="ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new $JETSON_USER@$JETSON_IP"
+    RSYNC_PASS=""
 fi
-
-# SSH shorthand
-SSH_CMD="sshpass -p $JETSON_PASS ssh -o StrictHostKeyChecking=no $JETSON_USER@$JETSON_IP"
-RSYNC_PASS="sshpass -p $JETSON_PASS"
 
 # Test SSH connection
 echo "Testing SSH connection to Jetson at $JETSON_IP..."
 if $SSH_CMD "echo 'SSH OK'" &> /dev/null; then
     info "SSH connection successful"
 else
-    fail "SSH connection failed. Is the Go2 powered on? Check ethernet IP is 192.168.123.100."
+    fail "SSH to $JETSON_IP failed. Is the Go2 on? Set up key auth once: ssh-copy-id $JETSON_USER@$JETSON_IP"
 fi
 
 # --- Step 0: Build the React portal locally (Node isn't needed on the Jetson) ---
@@ -85,7 +88,7 @@ echo "--- Step 2: Syncing repo files to Jetson ---"
 echo "First sync may be slow (audio files). Subsequent syncs are fast (rsync delta)."
 
 $RSYNC_PASS rsync -avz --progress \
-    -e "ssh -o StrictHostKeyChecking=no" \
+    -e "ssh -o StrictHostKeyChecking=accept-new" \
     --exclude='dogbot/' \
     --exclude='node_modules/' \
     --exclude='venv/' \
